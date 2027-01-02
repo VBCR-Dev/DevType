@@ -252,6 +252,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let speechPreviewDebounceDelay: TimeInterval
 
     // Local Neural TTS (loopback speech synthesis)
+    var localTTSCard: GlassCardView?
     let localTTSUseProviderSwitch = NSSwitch()
     let localTTSEndpointField = NSTextField()
     let localTTSModelField = NSTextField()
@@ -365,6 +366,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let setupCard = makeVoiceSetupCard()
         let modelsCard = makeVoiceModelsCard()
         let localTTSCard = makeLocalTTSCard()
+        self.localTTSCard = localTTSCard
         let optionsCard = makeVoiceOptionsCard()
         let historyCard = makeVoiceHistoryCard()
         let perAppToneCard = makeVoicePerAppToneCard()
@@ -454,7 +456,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         refreshLocalLLMModelsPopup()
 
-        if localTTSEndpointField.currentEditor() == nil {
+        if localTTSEndpointField.currentEditor() == nil,
+           localTTSReadinessDisplayState != .invalidEndpoint {
             localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
         }
         if localTTSModelField.currentEditor() == nil {
@@ -558,9 +561,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        if field === localTTSEndpointField {
-            _ = commitLocalTTSEndpointField()
-        } else if field === localTTSModelField {
+        if field === localTTSModelField {
             commitLocalTTSModelField()
         } else if field === localTTSVoiceField {
             commitLocalTTSVoiceField()

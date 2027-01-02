@@ -613,8 +613,11 @@ extension VoicePreferencesViewController {
         )
         speechControlsContainer.isHidden = !isEnabled
         speechDisabledNoticeLabel.isHidden = isEnabled
+        localTTSCard?.isHidden = !isEnabled
+        localTTSUseProviderSwitch.isEnabled = isEnabled
         if !isEnabled {
             clearSpeechPreviewError()
+            invalidateLocalTTSReadiness(resetPresentation: false)
         }
         if isViewLoaded {
             view.needsLayout = true
@@ -669,7 +672,7 @@ extension VoicePreferencesViewController {
             ?? VoiceSpeechController.shared
     }
 
-    private var isSpeechSynthesisEnabledForPreview: Bool {
+    var isSpeechSynthesisEnabledForPreview: Bool {
         speechPreviewOwningController.isSpeechSynthesisEnabled
     }
 
