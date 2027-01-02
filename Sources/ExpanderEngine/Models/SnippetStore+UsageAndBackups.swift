@@ -129,7 +129,9 @@ extension SnippetStore {
     ///
     /// Fails closed — and leaves the live library and its file untouched — when the file is not
     /// a backup in this store's directory, is torn or not a DevType library, was written by a
-    /// newer schema, or when the current library cannot first be kept as a `pre-restore` backup.
+    /// newer schema, references an image or rich-text sidecar file that is no longer present (and
+    /// not iCloud-evicted), or when the current library cannot first be kept as a `pre-restore`
+    /// backup.
     /// The commit goes through the same serialized save as any edit, so listeners, the search
     /// index and the event tap pick up the restored library without a relaunch. Secret values are
     /// never in a backup: on the store that owns secrets (`shared`), secrets whose values are
@@ -138,7 +140,11 @@ extension SnippetStore {
     /// `omittedMissingSecretCount`, rather than failing the whole restore or coming back empty.
     /// A purged value is never resurrected: only metadata is in the backup.
     @discardableResult
-    public func restoreLibrary(fromBackup url: URL) -> RestoreResult {
+    public func restoreLibrary(
+        fromBackup url: URL,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared
+    ) -> RestoreResult {
         guard backups.entry(for: url) != nil else {
             return RestoreResult(outcome: .failed("That file is not a DevType library backup."), preRestoreBackupURL: nil)
         }
@@ -173,6 +179,25 @@ extension SnippetStore {
                 if omittedMissingSecretCount > 0 {
                     restorable.secrets = kept
                 }
+            }
+            let missingSidecars = Self.snippetsMissingSidecars(
+                in: restorable.groups.flatMap(\.snippets),
+                imageStore: imageStore,
+                richTextStore: richTextStore
+            )
+            guard missingSidecars.isEmpty else {
+                DevTypeLog.store.error(
+                    "[Store] Refused to restore backup \(url.lastPathComponent, privacy: .public): \(missingSidecars.count, privacy: .public) snippet(s) missing attachment sidecars"
+                )
+                return (
+                    RestoreResult(
+                        outcome: .failed(
+                            "\(missingSidecars.count) snippet(s) in this backup need an image or rich-text file that is no longer in the library, so nothing was restored."
+                        ),
+                        preRestoreBackupURL: nil
+                    ),
+                    {}
+                )
             }
             let commit = commitGroupsSerialized(
                 restorable.transactionGroups,
@@ -264,18 +289,11 @@ extension SnippetStore {
             // file is gone (orphan-collected since the backup), restoring the model would
             // leave a snippet that cannot expand, so refuse rather than half-restore it.
             let restored = document.transactionGroups.flatMap(\.snippets).filter { snippetIDs.contains($0.id) }
-            let missingSidecars = restored.filter { snippet in
-                if !snippet.imagePath.isEmpty, !snippet.imagePath.hasPrefix("/"),
-                   !Self.sidecarIsPresent(at: imageStore.url(forImagePath: snippet.imagePath)) {
-                    return true
-                }
-                if !snippet.rtfdPath.isEmpty,
-                   !richTextStore.packageExists(path: snippet.rtfdPath),
-                   !richTextStore.isPackageEvicted(path: snippet.rtfdPath) {
-                    return true
-                }
-                return false
-            }
+            let missingSidecars = Self.snippetsMissingSidecars(
+                in: restored,
+                imageStore: imageStore,
+                richTextStore: richTextStore
+            )
             guard missingSidecars.isEmpty else {
                 return (
                     RestoreResult(
@@ -315,6 +333,28 @@ extension SnippetStore {
                 ),
                 commit.notify
             )
+        }
+    }
+
+    /// Returns restored snippets whose managed image or `.rtfd` sidecar file is absent on disk
+    /// and not represented by an iCloud `.icloud` placeholder. Absolute legacy `imagePath` entries
+    /// are skipped.
+    private static func snippetsMissingSidecars(
+        in snippets: [SnippetModel],
+        imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore
+    ) -> [SnippetModel] {
+        snippets.filter { snippet in
+            if !snippet.imagePath.isEmpty, !snippet.imagePath.hasPrefix("/"),
+               !sidecarIsPresent(at: imageStore.url(forImagePath: snippet.imagePath)) {
+                return true
+            }
+            if !snippet.rtfdPath.isEmpty,
+               !richTextStore.packageExists(path: snippet.rtfdPath),
+               !richTextStore.isPackageEvicted(path: snippet.rtfdPath) {
+                return true
+            }
+            return false
         }
     }
 

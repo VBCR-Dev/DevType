@@ -385,4 +385,222 @@ final class LibraryRestoreRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), corrupt, "a refused selective restore must leave the file untouched")
         XCTAssertTrue(store.isLibraryReadFailed, "a refused selective restore must keep the latch set")
     }
+
+    // MARK: - Full restore attachment sidecar verification
+
+    func testFullRestoreRefusesBackupWithMissingRelativeImageSidecar() throws {
+        let store = makeStore()
+        let imageSnippet = SnippetModel(
+            title: "Logo",
+            triggerKeyword: ":logo",
+            replacementText: "",
+            imagePath: "gone.png"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [imageSnippet, keep])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+        let before = try Data(contentsOf: file)
+
+        let emptyImages = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let emptyRichText = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyImages, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyRichText, withIntermediateDirectories: true)
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: emptyImages),
+            richTextStore: RichTextDocumentStore(directory: emptyRichText)
+        )
+
+        XCTAssertFalse(result.didRestore)
+        XCTAssertNil(result.preRestoreBackupURL)
+        guard case .failed(let message) = result.outcome else {
+            return XCTFail("Expected .failed outcome, got \(result.outcome)")
+        }
+        XCTAssertTrue(message.contains("1 snippet(s)"), "unexpected failure message: \(message)")
+        XCTAssertTrue(store.backups.entries().filter { $0.kind == .preRestore }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(store.loadSnippets().map(\.id), [keep.id])
+    }
+
+    func testFullRestoreRefusesBackupWithMissingRichTextSidecar() throws {
+        let store = makeStore()
+        let rich = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ":rich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "gone.rtfd"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [rich, keep])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+        let before = try Data(contentsOf: file)
+
+        let emptyImages = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let emptyRichText = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyImages, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyRichText, withIntermediateDirectories: true)
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: emptyImages),
+            richTextStore: RichTextDocumentStore(directory: emptyRichText)
+        )
+
+        XCTAssertFalse(result.didRestore)
+        XCTAssertNil(result.preRestoreBackupURL)
+        guard case .failed(let message) = result.outcome else {
+            return XCTFail("Expected .failed outcome, got \(result.outcome)")
+        }
+        XCTAssertTrue(message.contains("1 snippet(s)"), "unexpected failure message: \(message)")
+        XCTAssertTrue(store.backups.entries().filter { $0.kind == .preRestore }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(store.loadSnippets().map(\.id), [keep.id])
+    }
+
+    func testFullRestoreRefusesMissingSidecarWithoutDisturbingCorruptLatchedLibrary() throws {
+        let setupStore = makeStore()
+        let imageSnippet = SnippetModel(
+            title: "Logo",
+            triggerKeyword: ":logo",
+            replacementText: "",
+            imagePath: "gone.png"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(setupStore.saveGroups([SnippetGroup(name: "G", snippets: [imageSnippet, keep])]).didSave)
+        XCTAssertTrue(setupStore.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(setupStore.libraryBackups().first).url
+
+        let corrupt = Data("{torn".utf8)
+        try corrupt.write(to: file)
+        let store = makeStore()
+        XCTAssertTrue(store.isLibraryReadFailed, "precondition: a corrupt file latches the store")
+
+        let emptyImages = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let emptyRichText = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyImages, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyRichText, withIntermediateDirectories: true)
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: emptyImages),
+            richTextStore: RichTextDocumentStore(directory: emptyRichText)
+        )
+
+        XCTAssertFalse(result.didRestore)
+        XCTAssertNil(result.preRestoreBackupURL)
+        XCTAssertTrue(store.backups.entries().filter { $0.kind == .preRestore }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), corrupt, "a refused restore must leave the corrupt file untouched")
+        XCTAssertTrue(store.isLibraryReadFailed, "a refused restore must leave the latch set")
+    }
+
+    func testFullRestoreSucceedsWhenImageAndRichTextSidecarsExistOnDisk() throws {
+        let store = makeStore()
+        let imagesDir = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let richTextDir = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        let rtfdPackage = richTextDir.appendingPathComponent("present.rtfd", isDirectory: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rtfdPackage, withIntermediateDirectories: true)
+        try Data("png-bytes".utf8).write(to: imagesDir.appendingPathComponent("present.png"))
+        try Data("{\\rtf1 hello}".utf8).write(to: rtfdPackage.appendingPathComponent("TXT.rtf"))
+
+        let imageSnippet = SnippetModel(
+            title: "Logo",
+            triggerKeyword: ":logo",
+            replacementText: "",
+            imagePath: "present.png"
+        )
+        let richSnippet = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ":rich",
+            replacementText: "hello",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "present.rtfd"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [imageSnippet, richSnippet])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: imagesDir),
+            richTextStore: RichTextDocumentStore(directory: richTextDir)
+        )
+
+        XCTAssertTrue(result.didRestore, "\(result.outcome)")
+        XCTAssertNotNil(result.preRestoreBackupURL)
+        XCTAssertEqual(Set(store.loadSnippets().map(\.id)), [imageSnippet.id, richSnippet.id])
+    }
+
+    func testFullRestoreSucceedsWhenSidecarsAreEvictedICloudPlaceholders() throws {
+        let store = makeStore()
+        let imagesDir = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let richTextDir = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: richTextDir, withIntermediateDirectories: true)
+        try Data("placeholder".utf8).write(to: imagesDir.appendingPathComponent(".evicted.png.icloud"))
+        try Data("placeholder".utf8).write(to: richTextDir.appendingPathComponent(".evicted.rtfd.icloud"))
+
+        let imageSnippet = SnippetModel(
+            title: "Evicted Image",
+            triggerKeyword: ":eimg",
+            replacementText: "",
+            imagePath: "evicted.png"
+        )
+        let richSnippet = SnippetModel(
+            title: "Evicted Rich",
+            triggerKeyword: ":erich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "evicted.rtfd"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [imageSnippet, richSnippet])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: imagesDir),
+            richTextStore: RichTextDocumentStore(directory: richTextDir)
+        )
+
+        XCTAssertTrue(result.didRestore, "\(result.outcome)")
+        XCTAssertEqual(Set(store.loadSnippets().map(\.id)), [imageSnippet.id, richSnippet.id])
+    }
+
+    func testFullRestoreSucceedsForAbsoluteLegacyImagePath() throws {
+        let store = makeStore()
+        let legacyImage = SnippetModel(
+            title: "Legacy",
+            triggerKeyword: ":legacy",
+            replacementText: "",
+            imagePath: "/nonexistent/legacy/logo.png"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [legacyImage])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+
+        let emptyImages = support.appendingPathComponent("images-\(UUID().uuidString)", isDirectory: true)
+        let emptyRichText = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyImages, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyRichText, withIntermediateDirectories: true)
+
+        let result = store.restoreLibrary(
+            fromBackup: backup,
+            imageStore: ImageAttachmentStore(directory: emptyImages),
+            richTextStore: RichTextDocumentStore(directory: emptyRichText)
+        )
+
+        XCTAssertTrue(result.didRestore, "\(result.outcome)")
+        XCTAssertEqual(store.loadSnippets().map(\.id), [legacyImage.id])
+    }
 }
