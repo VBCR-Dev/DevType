@@ -1,7 +1,7 @@
 import Foundation
 
 /// Empirical baseline and noise floor computed from repeated calibration samples using the
-/// median-and-range method matching `docs/benchmarks/hosted-macos-26-baseline.json`.
+/// median-and-range method matching `docs/benchmarks/hosted-ci-baseline.json`.
 public struct EmpiricalNoiseFloor: Codable, Equatable, Sendable {
     public let sampleCount: Int
     public let median: Double
