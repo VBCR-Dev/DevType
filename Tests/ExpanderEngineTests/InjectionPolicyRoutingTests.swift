@@ -670,6 +670,145 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
     }
 
+    func testSecureClipboardPasteHonorsPerAppKeystrokeDelayMs() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 12), for: bundleID)
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        let snippet = SnippetModel(title: "Paced Unicode", triggerKeyword: "", replacementText: "abc")
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "abc",
+            secureClipboardPaste: true,
+            targetFocus: .resolved(harness.field),
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste honors per-app keystrokeDelayMs") { finished }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 0, "per-app .unicode policy must bypass clipboard paste")
+        XCTAssertEqual(harness.page.value(of: harness.field), "abc")
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
+        XCTAssertEqual(harness.scheduledDelays.count, 2, "3 Unicode events must schedule 2 inter-keystroke delays")
+        for delay in harness.scheduledDelays {
+            XCTAssertEqual(delay, 0.012, accuracy: 1e-9)
+        }
+    }
+
+    func testSecureClipboardPasteHonorsBuiltInRemotePresetKeystrokeDelayMs() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        let rdpBundleID = "com.microsoft.rdc.macos"
+        harness.frontmostBundleID = rdpBundleID
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: rdpBundleID)
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        let snippet = SnippetModel(title: "RDP Unicode", triggerKeyword: "", replacementText: "rdp")
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "rdp",
+            secureClipboardPaste: true,
+            targetFocus: .resolved(harness.field),
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste honors built-in RDP 8 ms pacing preset") { finished }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 0, "explicit .unicode policy must bypass clipboard paste")
+        XCTAssertEqual(harness.page.value(of: harness.field), "rdp")
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
+        XCTAssertEqual(harness.scheduledDelays.count, 2, "3 Unicode events must schedule 2 inter-keystroke delays")
+        for delay in harness.scheduledDelays {
+            XCTAssertEqual(delay, 0.008, accuracy: 1e-9)
+        }
+    }
+
+    func testSecureClipboardPasteWaitsForHeldModifiersBeforeUnicodeDispatch() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: bundleID)
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        var modifierChecks = 0
+        var modifierHeld = true
+        harness.heldModifierFlags = {
+            modifierChecks += 1
+            if modifierChecks >= 3 {
+                modifierHeld = false
+                return []
+            }
+            return [.maskCommand]
+        }
+        var postedWhileModifierHeld = false
+        harness.onPostedKey = { _, _ in
+            if modifierHeld {
+                postedWhileModifierHeld = true
+            }
+        }
+
+        let snippet = SnippetModel(title: "Modifier Wait", triggerKeyword: "", replacementText: "hello")
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "hello",
+            secureClipboardPaste: true,
+            targetFocus: .resolved(harness.field),
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste waits for held modifier release before Unicode dispatch") {
+            finished
+        }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 0, "explicit .unicode policy must bypass clipboard paste")
+        XCTAssertEqual(harness.page.value(of: harness.field), "hello")
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
+        XCTAssertFalse(postedWhileModifierHeld, "Unicode events must not post while a physical modifier is held")
+        XCTAssertEqual(modifierChecks, 3)
+        XCTAssertEqual(harness.scheduledDelays.count, 2, "2 held checks must schedule 2 modifier-release polls")
+        for delay in harness.scheduledDelays {
+            XCTAssertEqual(delay, InjectTiming.modifierReleasePollInterval, accuracy: 1e-9)
+        }
+    }
+
     func testSecureClipboardPasteForcesClipboardAndSkipsCursorUnderSecureInput() throws {
         let (dir, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }

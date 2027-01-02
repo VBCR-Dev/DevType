@@ -221,6 +221,8 @@ final class InjectionHarness {
     private(set) var log: [Event] = []
     /// When each `log` entry was made, on the monotonic clock the pipeline's own waits use.
     private(set) var stamps: [TimeInterval] = []
+    /// Delays passed to `HIDKeyPoster.CommandEventIO.scheduleAfter` (pacing and modifier polls).
+    private(set) var scheduledDelays: [TimeInterval] = []
 
     private func record(_ event: Event) {
         log.append(event)
@@ -299,6 +301,8 @@ final class InjectionHarness {
     var focusAnswer: (Int) -> AXContextChecker.FocusQueryResult? = { _ in nil }
     /// Whether the given focused element is a shell-like terminal context.
     var shellLikeContext: (FocusedElementSource) -> Bool = { _ in false }
+    /// Physical modifier flags reported to `HIDKeyPoster` before async HID dispatch.
+    var heldModifierFlags: () -> CGEventFlags = { [] }
 
     // MARK: - The wired system
 
@@ -402,7 +406,12 @@ final class InjectionHarness {
                     return true
                 },
                 post: { event in box.harness?.host(event) },
-                pause: {}
+                pause: {},
+                scheduleAfter: { delay, work in
+                    box.harness?.scheduledDelays.append(delay)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                },
+                heldModifierFlags: { box.harness?.heldModifierFlags() ?? [] }
             ),
             layout: KeyboardLayoutState(provider: NoLayout())
         )
@@ -599,6 +608,7 @@ final class InjectionHarness {
     func resetLog() {
         log.removeAll()
         stamps.removeAll()
+        scheduledDelays.removeAll()
     }
 
     /// An earlier expansion's payload is on the board with its ⌘V already out and nobody has read
