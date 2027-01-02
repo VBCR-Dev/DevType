@@ -1648,6 +1648,24 @@ public final class VoiceDictationController: @unchecked Sendable {
         let mode = transition.mode
         DispatchQueue.main.async {
             guard self.lock.withLock({ self.lifecycle.isLatestAttempt(attempt) }) else { return }
+            let consumeRecoveryAction: () -> VoiceHUDActionKind? = {
+                self.lock.withLock {
+                    guard let metadata = self.pendingRecoverableMetadata else { return nil }
+                    self.pendingRecoverableMetadata = nil
+                    if metadata.characterCount > 0 {
+                        return .recoverTranscript(
+                            sessionID: metadata.sessionID,
+                            characterCount: metadata.characterCount,
+                            recordedAt: metadata.timestamp
+                        )
+                    }
+                    return .recoverAudio(
+                        sessionID: metadata.sessionID,
+                        recordedAt: metadata.timestamp
+                    )
+                }
+            }
+
             switch phase {
             case .preparing:
                 VoiceHUDPanel.shared.updateState(.listening(modelName: modelName, mode: mode))
@@ -1678,19 +1696,10 @@ public final class VoiceDictationController: @unchecked Sendable {
                         self.showCorrectionDiff(for: text, attempt: attempt)
                     }
                 case .savedButNotInserted(_, let cause):
-                    let recoveryAction: VoiceHUDActionKind? = self.lock.withLock {
-                        guard let metadata = self.pendingRecoverableMetadata else { return nil }
-                        self.pendingRecoverableMetadata = nil
-                        return .recoverTranscript(
-                            sessionID: metadata.sessionID,
-                            characterCount: metadata.characterCount,
-                            recordedAt: metadata.timestamp
-                        )
-                    }
                     VoiceHUDPanel.shared.updateState(
                         .error(
                             message: Self.savedButNotInsertedMessage(for: cause),
-                            action: recoveryAction
+                            action: consumeRecoveryAction()
                         )
                     )
                 case .copiedToClipboard(let count):
@@ -1706,7 +1715,10 @@ public final class VoiceDictationController: @unchecked Sendable {
             case .failed(let failure):
                 let presentation = self.errorPresentation(for: failure)
                 VoiceHUDPanel.shared.updateState(
-                    .error(message: presentation.message, action: presentation.action)
+                    .error(
+                        message: presentation.message,
+                        action: consumeRecoveryAction() ?? presentation.action
+                    )
                 )
 
             case .cancelled:
