@@ -758,6 +758,10 @@ public extension AITransformError {
             return "ai.error.cloudRequestTimedOut"
         case .cloudProviderUnreachable:
             return "ai.error.cloudProviderUnreachable"
+        case .cloudModelNotFound:
+            return "ai.error.cloudModelNotFound"
+        case .cloudRequestRejected:
+            return "ai.error.cloudRequestRejected"
         case .cloudResponseTooLarge:
             return "ai.error.cloudResponseTooLarge"
         case .egressBlocked(let reason):

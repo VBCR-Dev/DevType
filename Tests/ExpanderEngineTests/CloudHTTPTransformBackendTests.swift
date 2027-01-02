@@ -538,6 +538,244 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
             + "\"finishReason\":\"STOP\"}]}"
         XCTAssertEqual(try GeminiCloudAdapter.parseGeminiPayload(Data(body.utf8)).text, "Hello.")
     }
+
+    // MARK: - Model capability resolver & temperature omission
+
+    private func requestBody(
+        adapter: any CloudAIProviderAdapter,
+        model: String,
+        temperature: Double? = 0.2
+    ) throws -> [String: Any] {
+        let request = try adapter.buildTransformRequest(
+            model: model,
+            systemInstructions: "Proofread.",
+            userPrompt: "teh fox",
+            temperature: temperature,
+            stream: false,
+            apiKey: "sk-test-1234567890",
+            timeout: 10
+        )
+        let data = try XCTUnwrap(request.httpBody)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private static func decodedRequestJSON(_ request: URLRequest) -> [String: Any]? {
+        let data: Data?
+        if let httpBody = request.httpBody {
+            data = httpBody
+        } else if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var collected = Data()
+            var buffer = [UInt8](repeating: 0, count: 4_096)
+            while stream.hasBytesAvailable {
+                let read = stream.read(&buffer, maxLength: buffer.count)
+                guard read > 0 else { break }
+                collected.append(buffer, count: read)
+            }
+            data = collected
+        } else {
+            data = nil
+        }
+        guard let data, !data.isEmpty else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    func testOpenAIRequestOmitsTemperatureForReasoningAndGPT5Models() throws {
+        let adapter = OpenAICloudAdapter()
+        for model in ["o1", "o1-mini", "o3", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini", "gpt-5.1"] {
+            let body = try requestBody(adapter: adapter, model: model)
+            XCTAssertNil(body["temperature"], "Expected temperature omitted for \(model)")
+        }
+        let retained = try requestBody(adapter: adapter, model: "gpt-4o-mini")
+        XCTAssertEqual(retained["temperature"] as? Double, 0.2)
+    }
+
+    func testOpenRouterRequestNormalizesVendorPrefixesAndTemperature() throws {
+        let adapter = OpenRouterCloudAdapter()
+        for model in ["openai/o3", "openai/o4-mini", "openai/gpt-5", "anthropic/claude-opus-4-7", "openai/o3:nitro"] {
+            let body = try requestBody(adapter: adapter, model: model)
+            XCTAssertNil(body["temperature"], "Expected temperature omitted for \(model)")
+        }
+        for model in ["openai/gpt-4o-mini", "anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-6"] {
+            let body = try requestBody(adapter: adapter, model: model)
+            XCTAssertEqual(body["temperature"] as? Double, 0.2, "Expected temperature retained for \(model)")
+        }
+    }
+
+    // MARK: - Temperature rejection retry (streaming & non-streaming)
+
+    func testTemperatureRejectionRetriesOnceWithoutTemperatureNonStreamingAndStreaming() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+
+        let tempErrorJSON = #"{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","param":"temperature","code":"unsupported_parameter"}}"#
+
+        // Non-streaming
+        let nonStreamCalls = AtomicCounter()
+        let nonStreamTempFlags = AtomicBoolArray()
+        CloudTransformStubURLProtocol.setHandler { request in
+            nonStreamCalls.increment()
+            let hasTemp = Self.decodedRequestJSON(request)?["temperature"] != nil
+            nonStreamTempFlags.append(hasTemp)
+            if nonStreamCalls.value == 1 {
+                return .body(statusCode: 400, data: Data(tempErrorJSON.utf8))
+            }
+            let json = #"{"choices":[{"message":{"content":"The quick fox."}}]}"#
+            return .body(statusCode: 200, data: Data(json.utf8))
+        }
+
+        let backend = makeBackend(provider: .openai, model: "future-reasoning-model", session: session)
+        let nonStreamResult = await backend.transform(kind: .proofread, input: "teh quick fox")
+        XCTAssertEqual(nonStreamResult, .success("The quick fox."))
+        XCTAssertEqual(nonStreamCalls.value, 2)
+        XCTAssertEqual(nonStreamTempFlags.values, [true, false])
+
+        // Streaming
+        let streamCalls = AtomicCounter()
+        let streamTempFlags = AtomicBoolArray()
+        CloudTransformStubURLProtocol.setHandler { request in
+            streamCalls.increment()
+            let hasTemp = Self.decodedRequestJSON(request)?["temperature"] != nil
+            streamTempFlags.append(hasTemp)
+            if streamCalls.value == 1 {
+                return .stream(statusCode: 400, chunks: [Data(tempErrorJSON.utf8)])
+            }
+            let sse = #"data: {"choices":[{"delta":{"content":"The quick fox."},"finish_reason":"stop"}]}"# + "\n\n"
+            return .stream(statusCode: 200, chunks: [Data(sse.utf8)])
+        }
+
+        let streamResult = await runStreaming(backend: backend, input: "teh quick fox")
+        XCTAssertEqual(streamResult.final, .success("The quick fox."))
+        XCTAssertEqual(streamCalls.value, 2)
+        XCTAssertEqual(streamTempFlags.values, [true, false])
+    }
+
+    func testTemperatureRejectionSkipsRetryWhenConsentRevoked() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+
+        let consentFlag = AtomicBool(true)
+        let networkCalls = AtomicCounter()
+        let tempErrorJSON = #"{"error":{"message":"Unsupported parameter: 'temperature' is not supported.","param":"temperature"}}"#
+
+        CloudTransformStubURLProtocol.setHandler { _ in
+            networkCalls.increment()
+            consentFlag.set(false)
+            return .body(statusCode: 400, data: Data(tempErrorJSON.utf8))
+        }
+
+        let backend = makeBackend(
+            provider: .openai,
+            model: "future-reasoning-model",
+            uploadAuthorized: { consentFlag.value },
+            session: session
+        )
+        let result = await backend.transform(kind: .proofread, input: "teh quick fox")
+        XCTAssertEqual(result, .failure(.cloudConsentRequired))
+        XCTAssertEqual(networkCalls.value, 1, "Temperature retry must not run once consent is revoked")
+    }
+
+    func testTemperatureRejectionNeverLoopsMoreThanOnceOrRetriesWhenOmittedInitially() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+
+        let tempErrorJSON = #"{"error":{"message":"Unsupported parameter: 'temperature' is not supported.","param":"temperature"}}"#
+
+        // Unknown model that keeps returning 400 temperature rejection stops after 1 retry (2 total calls).
+        let unknownModelCalls = AtomicCounter()
+        CloudTransformStubURLProtocol.setHandler { _ in
+            unknownModelCalls.increment()
+            return .body(statusCode: 400, data: Data(tempErrorJSON.utf8))
+        }
+        let unknownBackend = makeBackend(provider: .openai, model: "future-reasoning-model", session: session)
+        let unknownResult = await unknownBackend.transform(kind: .proofread, input: "teh quick fox")
+        XCTAssertEqual(unknownResult, .failure(.cloudRequestRejected))
+        XCTAssertEqual(unknownModelCalls.value, 2)
+
+        // Known reasoning model (o3) omits temperature on attempt 1 and must not retry on HTTP 400.
+        let reasoningModelCalls = AtomicCounter()
+        CloudTransformStubURLProtocol.setHandler { _ in
+            reasoningModelCalls.increment()
+            return .body(statusCode: 400, data: Data(tempErrorJSON.utf8))
+        }
+        let o3Backend = makeBackend(provider: .openai, model: "o3", session: session)
+        let o3Result = await o3Backend.transform(kind: .proofread, input: "teh quick fox")
+        XCTAssertEqual(o3Result, .failure(.cloudRequestRejected))
+        XCTAssertEqual(reasoningModelCalls.value, 1)
+    }
+
+    // MARK: - Typed HTTP 400, 404, 422 errors & Gemini invalid model
+
+    func testTypedCloudModelNotFoundAndRequestRejectedErrors() async throws {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+
+        let backend = makeBackend(provider: .openai, session: session)
+
+        // HTTP 404 -> .cloudModelNotFound (non-streaming and streaming)
+        let notFoundJSON = #"{"error":{"message":"The model 'retired-model' does not exist"}}"#
+        CloudTransformStubURLProtocol.setHandler { _ in
+            .body(statusCode: 404, data: Data(notFoundJSON.utf8))
+        }
+        let nonStream404 = await backend.transform(kind: .proofread, input: "hello")
+        XCTAssertEqual(nonStream404, .failure(.cloudModelNotFound))
+
+        CloudTransformStubURLProtocol.setHandler { _ in
+            .stream(statusCode: 404, chunks: [Data(notFoundJSON.utf8)])
+        }
+        let stream404 = await runStreaming(backend: backend, input: "hello")
+        XCTAssertEqual(stream404.final, .failure(.cloudModelNotFound))
+
+        // Invalid Gemini model IDs -> .cloudModelNotFound
+        for invalidModel in ["", "   ", "../evil", "gemini bad/model"] {
+            XCTAssertThrowsError(try GeminiCloudAdapter.transformURL(for: invalidModel, stream: false)) { error in
+                XCTAssertEqual(error as? AITransformError, .cloudModelNotFound, invalidModel)
+            }
+        }
+
+        // Non-retryable HTTP 400 -> .cloudRequestRejected (single network call)
+        let badRequestCalls = AtomicCounter()
+        let badRequestJSON = #"{"error":{"message":"Invalid value for 'messages'"}}"#
+        CloudTransformStubURLProtocol.setHandler { _ in
+            badRequestCalls.increment()
+            return .body(statusCode: 400, data: Data(badRequestJSON.utf8))
+        }
+        let nonStream400 = await backend.transform(kind: .proofread, input: "hello")
+        XCTAssertEqual(nonStream400, .failure(.cloudRequestRejected))
+        XCTAssertEqual(badRequestCalls.value, 1)
+
+        // HTTP 422 -> .cloudRequestRejected (non-streaming and streaming)
+        let unprocessableJSON = #"{"error":{"message":"Unprocessable request payload"}}"#
+        CloudTransformStubURLProtocol.setHandler { _ in
+            .body(statusCode: 422, data: Data(unprocessableJSON.utf8))
+        }
+        let nonStream422 = await backend.transform(kind: .proofread, input: "hello")
+        XCTAssertEqual(nonStream422, .failure(.cloudRequestRejected))
+
+        CloudTransformStubURLProtocol.setHandler { _ in
+            .stream(statusCode: 422, chunks: [Data(unprocessableJSON.utf8)])
+        }
+        let stream422 = await runStreaming(backend: backend, input: "hello")
+        XCTAssertEqual(stream422.final, .failure(.cloudRequestRejected))
+
+        // Router marks new cloud configuration/parameter errors as non-fallback-eligible.
+        XCTAssertFalse(AITransformRouter.isFallbackEligible(.cloudModelNotFound))
+        XCTAssertFalse(AITransformRouter.isFallbackEligible(.cloudRequestRejected))
+
+        // Provider error extraction + redaction scrubs user text and API key.
+        let leakyBody = Data(
+            #"{"error":{"message":"Rejected input 'secret user draft' for key sk-test-1234567890"}}"#.utf8
+        )
+        let extracted = try XCTUnwrap(CloudHTTPTransformBackend.extractProviderErrorMessage(from: leakyBody))
+        let redacted = AIPromptLeakGuard.redact(
+            extracted,
+            sources: ["secret user draft", "sk-test-1234567890"]
+        )
+        XCTAssertFalse(redacted.contains("secret user draft"))
+        XCTAssertFalse(redacted.contains("sk-test-1234567890"))
+        XCTAssertTrue(redacted.contains(AIPromptLeakGuard.redactionMarker))
+    }
 }
 
 private actor SpyBackend: AITransformBackend {
@@ -616,6 +854,13 @@ private final class AtomicStringArray: @unchecked Sendable {
     private var items: [String] = []
     var values: [String] { lock.withLock { items } }
     func append(_ value: String) { lock.withLock { items.append(value) } }
+}
+
+private final class AtomicBoolArray: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Bool] = []
+    var values: [Bool] { lock.withLock { items } }
+    func append(_ value: Bool) { lock.withLock { items.append(value) } }
 }
 
 private final class CloudTransformStubURLProtocol: URLProtocol {

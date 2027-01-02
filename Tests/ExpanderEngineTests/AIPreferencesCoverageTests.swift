@@ -244,7 +244,8 @@ final class AIPreferencesCoverageTests: XCTestCase {
             .localEndpointInvalid, .localResponseTooLarge, .cloudConsentRequired,
             .cloudAPIKeyMissing, .cloudKeychainUnavailable, .cloudAuthenticationFailed,
             .cloudQuotaExhausted, .cloudRequestTimedOut, .cloudProviderUnreachable,
-            .cloudResponseTooLarge, .unknown("err")
+            .cloudModelNotFound, .cloudRequestRejected, .cloudResponseTooLarge,
+            .unknown("err")
         ]
         for err in errs {
             XCTAssertFalse(err.localizationKey.isEmpty)

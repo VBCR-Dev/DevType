@@ -137,6 +137,8 @@
 "ai.error.cloudQuotaExhausted" = "The cloud provider reported insufficient quota or credits for this API key.";
 "ai.error.cloudRequestTimedOut" = "The cloud AI request timed out. Try again in a moment.";
 "ai.error.cloudProviderUnreachable" = "Could not reach the cloud AI provider. Check your internet connection and try again.";
+"ai.error.cloudModelNotFound" = "The configured cloud model was not found or is invalid. Check the model name in Preferences → AI.";
+"ai.error.cloudRequestRejected" = "The cloud AI provider rejected the request parameters. Check your model settings in Preferences → AI.";
 "ai.error.cloudResponseTooLarge" = "The cloud AI response exceeded DevType’s 2 MiB size limit and was stopped.";
 "ai.error.unknown" = "AI transform failed: %@";
 

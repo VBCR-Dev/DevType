@@ -1044,6 +1044,8 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(EvalRunner.errorLabel(.cloudQuotaExhausted), "cloudQuotaExhausted")
         XCTAssertEqual(EvalRunner.errorLabel(.cloudRequestTimedOut), "cloudRequestTimedOut")
         XCTAssertEqual(EvalRunner.errorLabel(.cloudProviderUnreachable), "cloudProviderUnreachable")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudModelNotFound), "cloudModelNotFound")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudRequestRejected), "cloudRequestRejected")
         XCTAssertEqual(EvalRunner.errorLabel(.cloudResponseTooLarge), "cloudResponseTooLarge")
     }
 }

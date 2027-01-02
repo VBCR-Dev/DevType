@@ -111,6 +111,10 @@ public enum AITransformError: Error, Equatable, Sendable {
     case cloudRequestTimedOut
     /// The cloud provider could not be reached or returned a server error.
     case cloudProviderUnreachable
+    /// The configured cloud model name was not found or is invalid (HTTP 404 or invalid model ID).
+    case cloudModelNotFound
+    /// The cloud provider rejected the request parameters (HTTP 400 or 422).
+    case cloudRequestRejected
     /// The cloud provider response exceeded `CloudEndpointSecurity`'s 2 MiB byte cap.
     case cloudResponseTooLarge
     /// Pre-egress privacy guard or per-app cloud egress policy blocked dispatch.
@@ -1540,6 +1544,8 @@ public actor AITextTransformer {
         case .cloudQuotaExhausted: return "cloudQuotaExhausted"
         case .cloudRequestTimedOut: return "cloudRequestTimedOut"
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudModelNotFound: return "cloudModelNotFound"
+        case .cloudRequestRejected: return "cloudRequestRejected"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .unknown: return "unknown"

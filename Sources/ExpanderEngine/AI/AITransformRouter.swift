@@ -1403,6 +1403,8 @@ public actor AITransformRouter: AITransformBackend {
              .cloudQuotaExhausted,
              .cloudRequestTimedOut,
              .cloudProviderUnreachable,
+             .cloudModelNotFound,
+             .cloudRequestRejected,
              .cloudResponseTooLarge,
              .egressBlocked,
              .unknown:

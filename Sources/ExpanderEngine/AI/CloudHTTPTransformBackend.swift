@@ -1,5 +1,128 @@
 import Foundation
 
+// MARK: - Model Capabilities
+
+/// Resolved per-model request capabilities shared across cloud provider adapters.
+struct CloudModelCapabilities: Equatable, Sendable {
+    let acceptsTemperature: Bool
+}
+
+/// Normalizes provider and vendor prefixes (for example `openai/o3`, `anthropic/claude-opus-4-7`)
+/// so direct providers and OpenRouter apply identical model capability rules.
+enum CloudModelCapabilityResolver {
+    enum Vendor: Equatable, Sendable {
+        case openai
+        case anthropic
+        case gemini
+        case other
+    }
+
+    struct NormalizedModel: Equatable, Sendable {
+        let vendor: Vendor
+        let modelID: String
+    }
+
+    /// Anthropic models still served that take a custom `temperature` and do not think unless
+    /// asked. Every newer model refuses a custom temperature, so an unlisted Anthropic model is
+    /// treated as new.
+    private static let anthropicSamplingModelPrefixes = [
+        "claude-haiku-4-5",
+        "claude-opus-4-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6"
+    ]
+
+    static func normalize(provider: CloudAIProvider, model: String) -> NormalizedModel {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let withoutVariant = provider == .openrouter
+            ? stripOpenRouterVariant(trimmed)
+            : trimmed
+
+        switch provider {
+        case .openai:
+            return NormalizedModel(
+                vendor: .openai,
+                modelID: stripPrefix("openai/", from: withoutVariant)
+            )
+        case .anthropic:
+            return NormalizedModel(
+                vendor: .anthropic,
+                modelID: stripPrefix("anthropic/", from: withoutVariant)
+            )
+        case .gemini:
+            let withoutModels = stripPrefix("models/", from: withoutVariant)
+            return NormalizedModel(
+                vendor: .gemini,
+                modelID: stripPrefix("google/", from: withoutModels)
+            )
+        case .openrouter:
+            if let slash = withoutVariant.firstIndex(of: "/") {
+                let vendorPrefix = String(withoutVariant[..<slash])
+                let modelID = String(withoutVariant[withoutVariant.index(after: slash)...])
+                switch vendorPrefix {
+                case "openai":
+                    return NormalizedModel(vendor: .openai, modelID: modelID)
+                case "anthropic":
+                    return NormalizedModel(vendor: .anthropic, modelID: modelID)
+                case "google":
+                    return NormalizedModel(vendor: .gemini, modelID: modelID)
+                default:
+                    return NormalizedModel(vendor: .other, modelID: modelID)
+                }
+            }
+            if withoutVariant.hasPrefix("claude-") {
+                return NormalizedModel(vendor: .anthropic, modelID: withoutVariant)
+            }
+            if isOpenAITemperatureRestricted(withoutVariant) || withoutVariant.hasPrefix("gpt-") {
+                return NormalizedModel(vendor: .openai, modelID: withoutVariant)
+            }
+            if withoutVariant.hasPrefix("gemini-") {
+                return NormalizedModel(vendor: .gemini, modelID: withoutVariant)
+            }
+            return NormalizedModel(vendor: .other, modelID: withoutVariant)
+        }
+    }
+
+    static func resolve(provider: CloudAIProvider, model: String) -> CloudModelCapabilities {
+        let normalized = normalize(provider: provider, model: model)
+        switch normalized.vendor {
+        case .openai:
+            return CloudModelCapabilities(
+                acceptsTemperature: !isOpenAITemperatureRestricted(normalized.modelID)
+            )
+        case .anthropic:
+            return CloudModelCapabilities(
+                acceptsTemperature: isAnthropicSamplingModel(normalized.modelID)
+            )
+        case .gemini, .other:
+            return CloudModelCapabilities(acceptsTemperature: true)
+        }
+    }
+
+    private static func isOpenAITemperatureRestricted(_ modelID: String) -> Bool {
+        if modelID == "o1" || modelID.hasPrefix("o1-") { return true }
+        if modelID == "o3" || modelID.hasPrefix("o3-") { return true }
+        if modelID == "o4" || modelID.hasPrefix("o4-") { return true }
+        if modelID == "gpt-5" || modelID.hasPrefix("gpt-5-") || modelID.hasPrefix("gpt-5.") {
+            return true
+        }
+        return false
+    }
+
+    private static func isAnthropicSamplingModel(_ modelID: String) -> Bool {
+        anthropicSamplingModelPrefixes.contains { modelID.hasPrefix($0) }
+    }
+
+    private static func stripPrefix(_ prefix: String, from value: String) -> String {
+        value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : value
+    }
+
+    private static func stripOpenRouterVariant(_ value: String) -> String {
+        guard let colon = value.firstIndex(of: ":") else { return value }
+        return String(value[..<colon])
+    }
+}
+
 // MARK: - Provider Adapters
 
 /// Native direct-to-provider HTTP contract for opt-in BYOK cloud AI text transforms.
@@ -11,7 +134,7 @@ protocol CloudAIProviderAdapter: Sendable {
         model: String,
         systemInstructions: String,
         userPrompt: String,
-        temperature: Double,
+        temperature: Double?,
         stream: Bool,
         apiKey: String,
         timeout: TimeInterval
@@ -37,20 +160,23 @@ struct OpenAICloudAdapter: CloudAIProviderAdapter {
         model: String,
         systemInstructions: String,
         userPrompt: String,
-        temperature: Double,
+        temperature: Double?,
         stream: Bool,
         apiKey: String,
         timeout: TimeInterval
     ) throws -> URLRequest {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": systemInstructions],
                 ["role": "user", "content": userPrompt]
             ],
-            "temperature": temperature,
             "stream": stream
         ]
+        if let temperature,
+           CloudModelCapabilityResolver.resolve(provider: .openai, model: model).acceptsTemperature {
+            body["temperature"] = temperature
+        }
         var request = URLRequest(url: Self.transformURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -92,14 +218,8 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
     /// Room for the thinking that newer models do first, which also counts toward `max_tokens`.
     private static let thinkingAllowance = 8_192
 
-    /// Models still served that take a `temperature` and do not think unless asked. Every newer
-    /// model refuses a custom temperature, so a model that is not listed here is treated as new.
-    private static let samplingModelPrefixes = [
-        "claude-haiku-4-5", "claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6"
-    ]
-
     static func acceptsTemperature(_ model: String) -> Bool {
-        samplingModelPrefixes.contains { model.hasPrefix($0) }
+        CloudModelCapabilityResolver.resolve(provider: .anthropic, model: model).acceptsTemperature
     }
 
     /// `max_tokens` is mandatory and cuts the answer off, so a long selection has to ask for more.
@@ -116,7 +236,7 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
         model: String,
         systemInstructions: String,
         userPrompt: String,
-        temperature: Double,
+        temperature: Double?,
         stream: Bool,
         apiKey: String,
         timeout: TimeInterval
@@ -131,7 +251,9 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
             "stream": stream
         ]
         if Self.acceptsTemperature(model) {
-            body["temperature"] = temperature
+            if let temperature {
+                body["temperature"] = temperature
+            }
         } else {
             // Rewriting a selection is a short task, so little thinking keeps it quick.
             body["output_config"] = ["effort": "low"]
@@ -208,13 +330,13 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
         guard !sanitized.isEmpty,
               !sanitized.contains(".."),
               sanitized.unicodeScalars.allSatisfy({ allowedModelCharacters.contains($0) }) else {
-            throw AITransformError.cloudProviderUnreachable
+            throw AITransformError.cloudModelNotFound
         }
         let suffix = stream ? ":streamGenerateContent?alt=sse" : ":generateContent"
         guard let url = URL(
             string: "https://generativelanguage.googleapis.com/v1beta/models/\(sanitized)\(suffix)"
         ) else {
-            throw AITransformError.cloudProviderUnreachable
+            throw AITransformError.cloudModelNotFound
         }
         return url
     }
@@ -223,13 +345,13 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
         model: String,
         systemInstructions: String,
         userPrompt: String,
-        temperature: Double,
+        temperature: Double?,
         stream: Bool,
         apiKey: String,
         timeout: TimeInterval
     ) throws -> URLRequest {
         let url = try Self.transformURL(for: model, stream: stream)
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "systemInstruction": [
                 "parts": [
                     ["text": systemInstructions]
@@ -242,11 +364,13 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
                         ["text": userPrompt]
                     ]
                 ]
-            ],
-            "generationConfig": [
-                "temperature": temperature
             ]
         ]
+        if let temperature {
+            body["generationConfig"] = [
+                "temperature": temperature
+            ]
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -354,20 +478,23 @@ struct OpenRouterCloudAdapter: CloudAIProviderAdapter {
         model: String,
         systemInstructions: String,
         userPrompt: String,
-        temperature: Double,
+        temperature: Double?,
         stream: Bool,
         apiKey: String,
         timeout: TimeInterval
     ) throws -> URLRequest {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": systemInstructions],
                 ["role": "user", "content": userPrompt]
             ],
-            "temperature": temperature,
             "stream": stream
         ]
+        if let temperature,
+           CloudModelCapabilityResolver.resolve(provider: .openrouter, model: model).acceptsTemperature {
+            body["temperature"] = temperature
+        }
         var request = URLRequest(url: Self.transformURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -865,6 +992,18 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         let underlying: Error
     }
 
+    private struct TemperatureParameterRejectionError: Error {
+        let providerMessage: String?
+    }
+
+    private struct CloudHTTPRejectedError: Error {
+        let error: AITransformError
+        let providerMessage: String?
+    }
+
+    private static let maximumErrorBodyBytes = 16_384
+    private static let maximumExtractedErrorCharacters = 512
+
     private func runTransform(
         kind: AITransformKind,
         input: String,
@@ -965,11 +1104,16 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
 
         do {
             try Task.checkCancellation()
+            let capabilities = CloudModelCapabilityResolver.resolve(
+                provider: provider,
+                model: effectiveModel
+            )
+            let initialTemperature: Double? = capabilities.acceptsTemperature ? temperature : nil
             let request = try adapter.buildTransformRequest(
                 model: effectiveModel,
                 systemInstructions: instructions,
                 userPrompt: userPrompt,
-                temperature: temperature,
+                temperature: initialTemperature,
                 stream: streamPartials,
                 apiKey: apiKey,
                 timeout: timeoutInterval
@@ -979,6 +1123,18 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
 
             let raw = try await executeWithRetry(
                 request: request,
+                initialRequestIncludedTemperature: initialTemperature != nil,
+                rebuildRequestWithoutTemperature: {
+                    try adapter.buildTransformRequest(
+                        model: effectiveModel,
+                        systemInstructions: instructions,
+                        userPrompt: userPrompt,
+                        temperature: nil,
+                        stream: streamPartials,
+                        apiKey: apiKey,
+                        timeout: timeoutInterval
+                    )
+                },
                 adapter: adapter,
                 kind: kind,
                 input: trimmed,
@@ -1006,6 +1162,22 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
             let restored = AITransformText.restoringAffixes(of: input, to: cleaned)
             finishTransform(kind: kind, result: .success(restored), metrics: metrics, once: once)
+        } catch let rejected as CloudHTTPRejectedError {
+            metrics.timeToFirstTokenMilliseconds = firstTokenTracker.elapsedMilliseconds(
+                since: metrics.startedAtNanoseconds
+            )
+            let redacted = rejected.providerMessage.map {
+                AIPromptLeakGuard.redact(
+                    $0,
+                    sources: [trimmed, kind.framing, instructions, apiKey]
+                )
+            } ?? ""
+            recordFailure(
+                kind: kind,
+                error: Self.diagnosticLabel(for: rejected.error),
+                detail: redacted
+            )
+            finishTransform(kind: kind, result: .failure(rejected.error), metrics: metrics, once: once)
         } catch let aiError as AITransformError {
             metrics.timeToFirstTokenMilliseconds = firstTokenTracker.elapsedMilliseconds(
                 since: metrics.startedAtNanoseconds
@@ -1032,6 +1204,8 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
 
     private func executeWithRetry(
         request: URLRequest,
+        initialRequestIncludedTemperature: Bool,
+        rebuildRequestWithoutTemperature: () throws -> URLRequest,
         adapter: any CloudAIProviderAdapter,
         kind: AITransformKind,
         input: String,
@@ -1042,7 +1216,11 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         metrics: inout TransformMetrics,
         onPartial: @escaping @Sendable (String?) -> Void
     ) async throws -> String {
-        for attemptIndex in 0...1 {
+        var currentRequest = request
+        var transientRetriesRemaining = 1
+        var temperatureRetriesRemaining = initialRequestIncludedTemperature ? 1 : 0
+
+        while true {
             // Consent is mutable: evaluate immediately before every network attempt and retry,
             // mirroring GeminiTranscriptionClient.
             try Task.checkCancellation()
@@ -1057,8 +1235,9 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             do {
                 if streamPartials {
                     return try await executeStreaming(
-                        request: request,
+                        request: currentRequest,
                         adapter: adapter,
+                        allowTemperatureRetry: temperatureRetriesRemaining > 0,
                         screen: AIStreamedPartialScreen(
                             kind: kind,
                             input: input,
@@ -1070,28 +1249,41 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
                     )
                 } else {
                     return try await executeNonStreaming(
-                        request: request,
-                        adapter: adapter
+                        request: currentRequest,
+                        adapter: adapter,
+                        allowTemperatureRetry: temperatureRetriesRemaining > 0
                     )
                 }
+            } catch let rejection as TemperatureParameterRejectionError {
+                if temperatureRetriesRemaining > 0, !Task.isCancelled {
+                    temperatureRetriesRemaining -= 1
+                    currentRequest = try rebuildRequestWithoutTemperature()
+                    continue
+                }
+                throw CloudHTTPRejectedError(
+                    error: .cloudRequestRejected,
+                    providerMessage: rejection.providerMessage
+                )
             } catch let retryable as TransientRetryError {
-                if attemptIndex == 0, !Task.isCancelled {
+                if transientRetriesRemaining > 0, !Task.isCancelled {
+                    transientRetriesRemaining -= 1
                     continue
                 }
                 throw Self.mapError(retryable.underlying)
             } catch let urlError as URLError where Self.isTransientURLError(urlError) {
-                if attemptIndex == 0, !Task.isCancelled {
+                if transientRetriesRemaining > 0, !Task.isCancelled {
+                    transientRetriesRemaining -= 1
                     continue
                 }
                 throw Self.mapError(urlError)
             }
         }
-        throw AITransformError.cloudProviderUnreachable
     }
 
     private func executeStreaming(
         request: URLRequest,
         adapter: any CloudAIProviderAdapter,
+        allowTemperatureRetry: Bool,
         screen: AIStreamedPartialScreen,
         firstTokenTracker: FirstTokenTracker,
         onPartial: @escaping @Sendable (String?) -> Void
@@ -1101,6 +1293,29 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             allowedHosts: adapter.allowedHosts,
             maximumResponseBytes: maximumResponseBytes
         )
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var errorBody = Data()
+            do {
+                for try await chunk in chunks {
+                    let remaining = Self.maximumErrorBodyBytes - errorBody.count
+                    guard remaining > 0 else { break }
+                    if chunk.count <= remaining {
+                        errorBody.append(chunk)
+                    } else {
+                        errorBody.append(chunk.prefix(remaining))
+                        break
+                    }
+                }
+            } catch {
+                // The status code already indicates failure; fall back to status mapping.
+            }
+            try Task.checkCancellation()
+            try Self.handleFailedHTTPResponse(
+                response,
+                body: errorBody,
+                allowTemperatureRetry: allowTemperatureRetry
+            )
+        }
         try Self.validateHTTPResponse(response)
 
         var parser = CloudStreamParser(provider: adapter.provider)
@@ -1152,13 +1367,24 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
 
     private func executeNonStreaming(
         request: URLRequest,
-        adapter: any CloudAIProviderAdapter
+        adapter: any CloudAIProviderAdapter,
+        allowTemperatureRetry: Bool
     ) async throws -> String {
         let (data, response) = try await fetchData(
             for: request,
             allowedHosts: adapter.allowedHosts,
             maximumResponseBytes: maximumResponseBytes
         )
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let boundedBody = data.count > Self.maximumErrorBodyBytes
+                ? Data(data.prefix(Self.maximumErrorBodyBytes))
+                : data
+            try Self.handleFailedHTTPResponse(
+                response,
+                body: boundedBody,
+                allowTemperatureRetry: allowTemperatureRetry
+            )
+        }
         try Self.validateHTTPResponse(response)
         return try adapter.decodeNonStreamingResponse(data: data)
     }
@@ -1205,17 +1431,22 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
 
     // MARK: - Error Mapping & Diagnostics
 
-    static func validateHTTPResponse(_ response: URLResponse) throws {
+    static func validateHTTPResponse(_ response: URLResponse, body: Data = Data()) throws {
+        _ = body
         guard let http = response as? HTTPURLResponse else {
             throw AITransformError.cloudProviderUnreachable
         }
         switch http.statusCode {
         case 200...299:
             return
+        case 400, 422:
+            throw AITransformError.cloudRequestRejected
         case 401, 403:
             throw AITransformError.cloudAuthenticationFailed
         case 402:
             throw AITransformError.cloudQuotaExhausted
+        case 404:
+            throw AITransformError.cloudModelNotFound
         case 429:
             throw AITransformError.rateLimited
         case 500...599:
@@ -1223,6 +1454,106 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         default:
             throw AITransformError.cloudProviderUnreachable
         }
+    }
+
+    private static func handleFailedHTTPResponse(
+        _ response: URLResponse,
+        body: Data,
+        allowTemperatureRetry: Bool
+    ) throws {
+        let providerMessage = extractProviderErrorMessage(from: body)
+        if allowTemperatureRetry,
+           let http = response as? HTTPURLResponse,
+           http.statusCode == 400,
+           isTemperatureParameterRejection(body: body, message: providerMessage) {
+            throw TemperatureParameterRejectionError(providerMessage: providerMessage)
+        }
+        do {
+            try validateHTTPResponse(response, body: body)
+        } catch let aiError as AITransformError {
+            if aiError == .cloudRequestRejected || aiError == .cloudModelNotFound {
+                throw CloudHTTPRejectedError(error: aiError, providerMessage: providerMessage)
+            }
+            throw aiError
+        }
+    }
+
+    static func extractProviderErrorMessage(from body: Data) -> String? {
+        guard !body.isEmpty else { return nil }
+        let bounded = body.count > maximumErrorBodyBytes
+            ? Data(body.prefix(maximumErrorBodyBytes))
+            : body
+
+        if let json = try? JSONSerialization.jsonObject(with: bounded) as? [String: Any] {
+            if let errorObject = json["error"] as? [String: Any],
+               let message = errorObject["message"] as? String {
+                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return String(trimmed.prefix(maximumExtractedErrorCharacters))
+                }
+            }
+            if let errorString = json["error"] as? String {
+                let trimmed = errorString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return String(trimmed.prefix(maximumExtractedErrorCharacters))
+                }
+            }
+            if let message = json["message"] as? String {
+                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return String(trimmed.prefix(maximumExtractedErrorCharacters))
+                }
+            }
+        }
+
+        if let raw = String(data: bounded, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return String(trimmed.prefix(maximumExtractedErrorCharacters))
+            }
+        }
+        return nil
+    }
+
+    static func isTemperatureParameterRejection(body: Data, message: String? = nil) -> Bool {
+        let bounded = body.count > maximumErrorBodyBytes
+            ? Data(body.prefix(maximumErrorBodyBytes))
+            : body
+
+        if let json = try? JSONSerialization.jsonObject(with: bounded) as? [String: Any],
+           let errorObject = json["error"] as? [String: Any],
+           let param = errorObject["param"] as? String,
+           param.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "temperature" {
+            return true
+        }
+
+        let candidateText: String
+        if let message, !message.isEmpty {
+            candidateText = message.lowercased()
+        } else if let raw = String(data: bounded, encoding: .utf8) {
+            candidateText = raw.lowercased()
+        } else {
+            return false
+        }
+
+        guard candidateText.contains("temperature") else { return false }
+        let indicators = [
+            "unsupported",
+            "not supported",
+            "does not support",
+            "cannot be set",
+            "cannot be used",
+            "not allowed",
+            "disallowed",
+            "invalid",
+            "unknown",
+            "deprecated",
+            "unrecognized",
+            "only the default",
+            "must be 1",
+            "rejected"
+        ]
+        return indicators.contains { candidateText.contains($0) }
     }
 
     private static func isTransientURLError(_ error: URLError) -> Bool {
@@ -1320,6 +1651,8 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         case .cloudQuotaExhausted: return "cloudQuotaExhausted"
         case .cloudRequestTimedOut: return "cloudRequestTimedOut"
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudModelNotFound: return "cloudModelNotFound"
+        case .cloudRequestRejected: return "cloudRequestRejected"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .decodingFailure: return "decodingFailure"
         case .responseTruncated: return "responseTruncated"
