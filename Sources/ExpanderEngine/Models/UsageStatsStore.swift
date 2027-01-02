@@ -174,6 +174,7 @@ public final class UsageStatsStore {
     private struct LoadResult {
         var stats: [UUID: Stat]
         var needsRewrite: Bool
+        var blockedByNewerSchema: Bool
     }
 
     public static let fileName = "usage-stats.json"
@@ -188,6 +189,11 @@ public final class UsageStatsStore {
 
     private let writer: DebouncedSidecarWriter
     private let ledger: KeyedUsageLedger<UUID, Stat>
+    private let isWriteBlockedByNewerSchema: Bool
+
+    /// True when the on-disk `usage-stats.json` was written by a newer schema version and disk
+    /// writes are skipped so a downgraded build cannot overwrite newer fields.
+    public var isBlockedByNewerSchema: Bool { isWriteBlockedByNewerSchema }
 
     /// Test seam: when set, replaces the atomic disk write so failure paths are
     /// reachable without a full disk. `nil` (the default) means production I/O.
@@ -218,6 +224,7 @@ public final class UsageStatsStore {
             failureMessage: "[Store] Failed to write usage stats"
         )
         let loaded = Self.loadFromDisk(fileURL: writer.fileURL)
+        isWriteBlockedByNewerSchema = loaded.blockedByNewerSchema
         ledger = KeyedUsageLedger(stats: loaded.stats, dirty: loaded.needsRewrite)
         writer.source = self
         writer.installTerminateHook()
@@ -445,21 +452,22 @@ public final class UsageStatsStore {
             store: "UsageStatsStore", fileURL: fileURL,
             decode: { try JSONDecoder().decode(Document.self, from: $0) }
         ).value else {
-            return LoadResult(stats: [:], needsRewrite: false)
+            return LoadResult(stats: [:], needsRewrite: false, blockedByNewerSchema: false)
         }
+        let isNewerSchema = document.schemaVersion > Document.currentSchemaVersion
         var out: [UUID: Stat] = [:]
         out.reserveCapacity(document.stats.count)
-        var needsRewrite = document.schemaVersion < Document.currentSchemaVersion
+        var needsRewrite = !isNewerSchema && document.schemaVersion < Document.currentSchemaVersion
         for (key, stat) in document.stats {
             guard let id = UUID(uuidString: key) else {
-                needsRewrite = true
+                if !isNewerSchema { needsRewrite = true }
                 continue
             }
             let normalized = normalize(stat)
-            if normalized != stat { needsRewrite = true }
+            if !isNewerSchema && normalized != stat { needsRewrite = true }
             out[id] = normalized
         }
-        return LoadResult(stats: out, needsRewrite: needsRewrite)
+        return LoadResult(stats: out, needsRewrite: needsRewrite, blockedByNewerSchema: isNewerSchema)
     }
 
     private static func normalize(_ stat: Stat) -> Stat {
@@ -571,6 +579,10 @@ public final class UsageStatsStore {
 
 extension UsageStatsStore: SidecarPayloadSource {
     func takePendingSidecarPayload() throws -> Data? {
+        if isWriteBlockedByNewerSchema {
+            _ = ledger.takeDirtySnapshot()
+            return nil
+        }
         guard let snapshot = ledger.takeDirtySnapshot() else { return nil }
 
         // JSON object keys must be strings; the in-memory map is keyed by UUID.

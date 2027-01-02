@@ -288,6 +288,7 @@ extension SnippetStore {
         do {
             let document = try decodeDocument(from: raw)
             out.groups = document.transactionGroups
+            out.schemaVersion = document.schemaVersion
             out.decodeSucceeded = true
             if document.schemaVersion > SnippetDocument.currentSchemaVersion {
                 out.blocked = .blockedByNewerSchema
@@ -365,8 +366,10 @@ extension SnippetStore {
         }
 
         out.groups = document.transactionGroups
+        out.schemaVersion = document.schemaVersion
         out.decodeSucceeded = true
-        if document.schemaVersion > SnippetDocument.currentSchemaVersion {
+        if document.schemaVersion > SnippetDocument.currentSchemaVersion
+            || read.formatVersion > LibraryDirectoryManifest.currentFormatVersion {
             out.blocked = .blockedByNewerSchema
         }
         return out

@@ -319,6 +319,8 @@ extension SnippetStore {
         var hardFailure: SaveOutcome?
         var conflicts: [ConflictVersion] = []
         var fileWasPresent = false
+        /// Schema version decoded from disk when `decodeSucceeded` is true.
+        var schemaVersion: Int?
         /// True when we actually produced a trustworthy library (including a
         /// legitimately empty one).
         var decodeSucceeded = false
@@ -411,7 +413,7 @@ extension SnippetStore {
         // bare `[SnippetModel]` array; skip that doomed full parse when the payload opens with `{`.
         if firstNonWhitespaceByte(in: data) != UInt8(ascii: "{"),
            let legacySnippets = try? decoder.decode([SnippetModel].self, from: data) {
-            let document = SnippetDocument(snippets: legacySnippets)
+            let document = SnippetDocument(schemaVersion: 1, snippets: legacySnippets)
             guard document.hasUniqueSecretIDs else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [],
                     debugDescription: "Secret identifiers must be unique and distinct from snippet identifiers."))
