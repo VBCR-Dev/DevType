@@ -123,7 +123,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
             .localResponseTooLarge, .cloudConsentRequired, .cloudAPIKeyMissing,
             .cloudKeychainUnavailable, .cloudAuthenticationFailed, .cloudQuotaExhausted,
-            .cloudRequestTimedOut, .cloudProviderUnreachable, .cloudResponseTooLarge,
+            .cloudRequestTimedOut, .cloudProviderUnreachable, .cloudModelNotFound,
+            .cloudRequestRejected, .cloudResponseTooLarge,
             .unknown("x")
         ]
         errors.append(contentsOf: AIEgressBlockReason.allCases.map(AITransformError.egressBlocked))

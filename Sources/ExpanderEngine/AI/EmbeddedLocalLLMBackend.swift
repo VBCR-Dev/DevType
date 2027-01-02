@@ -696,6 +696,8 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .cloudQuotaExhausted: return "cloudQuotaExhausted"
         case .cloudRequestTimedOut: return "cloudRequestTimedOut"
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudModelNotFound: return "cloudModelNotFound"
+        case .cloudRequestRejected: return "cloudRequestRejected"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .deferredBySystem: return "deferredBySystem"

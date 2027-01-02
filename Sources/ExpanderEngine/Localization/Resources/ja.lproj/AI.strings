@@ -137,6 +137,8 @@
 "ai.error.cloudQuotaExhausted" = "クラウドプロバイダの利用枠またはクレジットが不足しています。";
 "ai.error.cloudRequestTimedOut" = "クラウド AI リクエストがタイムアウトしました。しばらくしてから再試行してください。";
 "ai.error.cloudProviderUnreachable" = "クラウド AI プロバイダに接続できませんでした。インターネット接続を確認して再試行してください。";
+"ai.error.cloudModelNotFound" = "設定されたクラウドモデルが見つからないか無効です。環境設定 → AI でモデル名を確認してください。";
+"ai.error.cloudRequestRejected" = "クラウド AI プロバイダがリクエストパラメータを拒否しました。環境設定 → AI でモデル設定を確認してください。";
 "ai.error.cloudResponseTooLarge" = "クラウド AI の応答が DevType の 2 MiB サイズ上限を超えたため停止しました。";
 "ai.error.unknown" = "AI 変換に失敗しました: %@";
 

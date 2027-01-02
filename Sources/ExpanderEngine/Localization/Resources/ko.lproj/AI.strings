@@ -137,6 +137,8 @@
 "ai.error.cloudQuotaExhausted" = "클라우드 제공자 계정의 할당량 또는 크레딧이 부족합니다.";
 "ai.error.cloudRequestTimedOut" = "클라우드 AI 요청 시간이 초과되었습니다. 잠시 후 다시 시도하세요.";
 "ai.error.cloudProviderUnreachable" = "클라우드 AI 제공자에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.";
+"ai.error.cloudModelNotFound" = "설정한 클라우드 모델을 찾을 수 없거나 올바르지 않습니다. 환경설정 → AI에서 모델 이름을 확인하세요.";
+"ai.error.cloudRequestRejected" = "클라우드 AI 제공자가 요청 매개변수를 거부했습니다. 환경설정 → AI에서 모델 설정을 확인하세요.";
 "ai.error.cloudResponseTooLarge" = "클라우드 AI 응답이 DevType의 2 MiB 크기 한도를 초과하여 중단되었습니다.";
 "ai.error.unknown" = "AI 변환 실패: %@";
 
