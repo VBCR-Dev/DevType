@@ -339,8 +339,8 @@
 "recovery.inject.failedSummary" = "마지막 확장이 입력되지 않았습니다.";
 "recovery.inject.failedGuidance" = "DevType이 입력한 트리거를 지웠지만 스니펫이 나타나지 않아 트리거를 되돌리려고 했습니다. 다시 시도하거나 ‘확장 테스트’를 누르세요. 계속되면 이벤트 전송 옆의 ‘요청’을 누른 다음 ‘다시 확인’을 누르세요.";
 "recovery.refuse.ax" = "마지막 확장이 차단되었습니다(%@). 아래에서 손쉬운 사용을 허용한 다음 ‘다시 확인’을 누르세요.";
-"recovery.refuse.secureInput" = "마지막 확장이 보안 입력으로 차단되었습니다. 암호 필드에서는 약어 확장이 불가능하므로 ⌘/(인라인 검색)이나 단축키를 사용하세요.";
-"recovery.refuse.secureField" = "마지막 확장이 암호/보안 필드에서 차단되었습니다. ⌘/(인라인 검색)이나 단축키로 붙여넣으세요.";
+"recovery.refuse.secureInput" = "마지막 확장이 보안 입력으로 차단되었습니다. 암호 필드에서는 약어 확장이 불가능하므로 DevType 메뉴 막대의 ‘비밀 복사’를 클릭한 뒤 ⌘V로 붙여넣으세요.";
+"recovery.refuse.secureField" = "마지막 확장이 암호/보안 필드에서 차단되었습니다. 여기서는 약어를 입력해 확장할 수 없으므로 DevType 메뉴 막대의 ‘비밀 복사’를 클릭한 뒤 ⌘V로 붙여넣으세요.";
 "recovery.refuse.ime" = "마지막 확장이 IME 조합 중에 차단되었습니다. 조합을 완료하거나 취소한 뒤 다시 시도하세요.";
 "recovery.refuse.focus" = "포커스를 확인할 수 없어 마지막 확장이 차단되었습니다. 일반 텍스트 필드를 클릭하고 포커스가 안정된 뒤 다시 시도하세요.";
 "recovery.refuse.generic" = "마지막 확장이 차단되었습니다 (%@). 암호 필드가 아닌 일반 텍스트 필드를 클릭한 뒤 다시 시도하세요.";
@@ -349,7 +349,7 @@
 "recovery.refuse.targetMoved" = "대상 앱·필드·선택 영역이 먼저 바뀜 마지막 확장이 취소되었습니다. 필드를 다시 클릭하고 앱을 전환하지 않은 채 다시 시도하세요.";
 "recovery.refuse.fillIn" = "마지막 확장에는 입력 값이 필요합니다. 입력 필드를 채운 뒤 삽입하세요.";
 "recovery.refuse.image" = "마지막 확장이 이미지 첨부를 읽지 못했습니다. 스니펫에 이미지를 다시 추가한 뒤 시도하세요.";
-"recovery.refuse.secureClipboard" = "마지막 보안 삽입을 완료하지 못했습니다. 보안 스니펫은 텍스트만 붙여넣습니다 — 대상 필드에서 ⌘/(인라인 검색)이나 단축키를 사용하세요.";
+"recovery.refuse.secureClipboard" = "마지막 보안 삽입을 완료하지 못했습니다. 보안 스니펫은 텍스트만 붙여넣습니다 — DevType 메뉴 막대의 ‘비밀 복사’를 클릭한 뒤 대상 필드에서 ⌘V로 붙여넣으세요.";
 "inject.secureClipboardManualPaste" = "비밀번호가 클립보드에 있습니다 — ⌘V를 누르세요";
 "recovery.refuse.undo" = "원래 삽입을 확인할 수 없어 실행 취소가 거부되었습니다. 대신 앱에서 ⌘Z를 사용하세요 — DevType은 자신이 했다고 증명할 수 없는 편집을 되돌리지 않습니다.";
 "recovery.refuse.selectionSource" = "원본 필드를 더 이상 사용할 수 없어 생성된 텍스트를 전달하지 못했습니다. 해당 필드를 다시 클릭한 뒤 시도하세요.";

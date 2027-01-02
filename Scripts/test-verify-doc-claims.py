@@ -228,6 +228,30 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("docs/DEVELOPMENT.md" in e and "off by default" in e for e in errors), errors)
 
+    def test_retired_silence_auto_stop_claims_in_voice_and_support_docs_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "docs/USER_GUIDE.md").write_text(
+            "- **Silence Auto-Stop & Device Migration**: Sessions automatically terminate when silence is detected (2.5 s for wired mics, 6.0 s for Bluetooth/AirPlay).\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/VOICE_DICTATION.md").write_text(
+            "A session that detects silence automatically terminates after 2.5 s for wired microphones and 6.0 s for Bluetooth/AirPlay devices.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "SUPPORT.md").write_text(
+            "DevType distinguishes between stalled devices and silence auto-stop (which pauses recording after 2.5 s of silence for wired mics or 6.0 s for Bluetooth/AirPlay).\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/ARCHITECTURE.md").write_text(
+            "Sessions auto-stop upon silence after 2.5 s for wired mics and 6.0 s for Bluetooth/AirPlay.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("docs/USER_GUIDE.md" in e and "silence" in e.lower() for e in errors), errors)
+        self.assertTrue(any("docs/VOICE_DICTATION.md" in e and "silence" in e.lower() for e in errors), errors)
+        self.assertTrue(any("SUPPORT.md" in e and "silence" in e.lower() for e in errors), errors)
+        self.assertTrue(any("docs/ARCHITECTURE.md" in e and "silence" in e.lower() for e in errors), errors)
+
     def write_manifest(
         self,
         published_version: str,

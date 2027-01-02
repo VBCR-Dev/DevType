@@ -101,6 +101,17 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         ),
         "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package",
     ),
+    (
+        re.compile(
+            r"\bsilence\s+auto-stop\b"
+            r"|\bauto-stop\s+(?:upon|on)\s+silence\b"
+            r"|\bterminates?\s+when\s+silence\s+is\s+detected\b"
+            r"|\bdetects?\s+silence\s+automatically\s+terminates?\b"
+            r"|\bafter\s+2\.5\s*s\s+of\s+silence\b",
+            re.IGNORECASE,
+        ),
+        "Contradicted by InputDeviceInspector.swift and DurableVoiceCapture.swift: 2.5 s wired and 6.0 s wireless timeouts are hardware Core Audio input stall guards, not vocal silence auto-stop",
+    ),
 ]
 
 
@@ -501,7 +512,9 @@ def verify_published_version_parity(
 PUBLIC_DOC_PATHS: tuple[str, ...] = (
     "README.md",
     "CHANGELOG.md",
+    "SUPPORT.md",
     "docs/USER_GUIDE.md",
+    "docs/VOICE_DICTATION.md",
     "docs/PERMISSIONS_GUIDE.md",
     "docs/index.html",
     "docs/BENCHMARKS.md",

@@ -236,7 +236,7 @@ flowchart LR
 - **Thought-Revision & Smart Polish**: Automatically handles mid-sentence self-corrections ("tomorrow at 3... actually make that 4 PM"), removes verbal fillers (*"um"*, *"uh"*, *"like"*), and applies custom vocabulary.
 - **Multi-Register Tone**: Style transcripts for *Natural*, *Email*, *Chat*, *Code* (identifier formatting), or *Verbatim*.
 - **Liquid Glass HUD**: Non-activating floating HUD using Apple Liquid Glass (`NSGlassEffectView`) on macOS 26+ (with `NSVisualEffectView` fallback on earlier systems) that meters microphone levels and streams live partial transcripts without stealing keyboard focus.
-- **Silence Auto-Stop & Device Migration**: Sessions automatically terminate when silence is detected (2.5 s for wired mics, 6.0 s for Bluetooth/AirPlay). Switching or disconnecting your microphone mid-dictation automatically continues recording on the new default input.
+- **Input Stall Detection & Device Migration**: Recording stops automatically if Core Audio stops delivering audio buffers (after 2.5 s for wired mics or 6.0 s for Bluetooth/AirPlay) — spoken silence still streams buffers and does not trigger this guard. Switching or disconnecting your microphone mid-dictation automatically continues recording on the new default input.
 
 For complete voice architecture details, see [docs/VOICE_DICTATION.md](VOICE_DICTATION.md).
 

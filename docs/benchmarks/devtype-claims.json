@@ -304,6 +304,13 @@
       "flags": "i",
       "domain": "capabilities",
       "reason": "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package"
+    },
+    {
+      "id": "retired-silence-auto-stop",
+      "pattern": "\\bsilence\\s+auto-stop\\b|\\bauto-stop\\s+(?:upon|on)\\s+silence\\b|\\bterminates?\\s+when\\s+silence\\s+is\\s+detected\\b|\\bdetects?\\s+silence\\s+automatically\\s+terminates?\\b|\\bafter\\s+2\\.5\\s*s\\s+of\\s+silence\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by InputDeviceInspector.swift and DurableVoiceCapture.swift: 2.5 s wired and 6.0 s wireless timeouts are hardware Core Audio input stall guards, not vocal silence auto-stop"
     }
   ],
   "benchmarks": {
