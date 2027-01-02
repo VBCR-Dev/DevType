@@ -638,4 +638,19 @@ final class LocalizationParityTests: XCTestCase {
             }
         }
     }
+
+    func testRetiredWhisperServerKeysAreAbsentAcrossAllConcreteLanguages() {
+        let retiredKeys = [
+            "prefs.voice.whisper.server",
+            "prefs.voice.whisper.failed"
+        ]
+        for (language, table) in concrete {
+            for key in retiredKeys {
+                XCTAssertNil(
+                    table[key],
+                    "\(language.rawValue) still contains retired Whisper server key \(key)"
+                )
+            }
+        }
+    }
 }

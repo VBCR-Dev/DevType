@@ -101,6 +101,13 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         ),
         "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package",
     ),
+    (
+        re.compile(
+            r"whisper\.cpp\s+loopback\s+server|127\.0\.0\.1:8080(?:/inference)?",
+            re.IGNORECASE,
+        ),
+        "Contradicted by VoiceEngineTypes.swift and VoiceSessionSnapshotFactory.swift: Local Whisper runs whisper.cpp in-process with no separate loopback server",
+    ),
 ]
 
 
