@@ -9,8 +9,8 @@
 # objects built by the previous image.
 #
 # Usage: ci-cache-key.sh <macos-15|xcode-27> <xcode-version>
-# Prints the cache id on stdout. The workflow appends the Package.resolved
-# hash and uses "<id>-" as the restore prefix.
+# Prints the cache id on stdout. save-swift-build-cache appends "-debug-<commit>", and
+# swift-build-cache restores the newest key that starts with "<id>-debug-".
 set -euo pipefail
 
 if [[ "$#" -ne 2 ]]; then

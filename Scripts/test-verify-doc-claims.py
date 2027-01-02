@@ -1140,7 +1140,7 @@ class DocClaimsTests(unittest.TestCase):
             "- **Fast PR gate (blocking, paired base-vs-head on every `pull_request`)**: "
             "uses `--compare-base-ref` across the 1 deterministic hot-path suites.\n"
             "- **Path-routed extended PR shard (blocking, paired base-vs-head)**: "
-            "`benchmark-pr-filter` routes the 1 extended suites to `benchmark-pr-extended` "
+            "`route` routes the 1 extended suites to `benchmark-pr-extended` "
             "and `benchmark-pr-extended-gate`.\n"
             "- **Full `main` & release gate (advisory until calibrated)**: all 2 benchmark suites, "
             "2 metrics total, clearing 1 provisional rows.\n",
@@ -1169,7 +1169,7 @@ class DocClaimsTests(unittest.TestCase):
 
         # Missing router/extended/gate jobs must fail.
         missing_jobs = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
-        self.assertTrue(any("benchmark-pr-filter" in e for e in missing_jobs), missing_jobs)
+        self.assertTrue(any("ci-route.py" in e for e in missing_jobs), missing_jobs)
         self.assertTrue(any("benchmark-pr-extended" in e for e in missing_jobs), missing_jobs)
         self.assertTrue(any("benchmark-pr-extended-gate" in e for e in missing_jobs), missing_jobs)
 
@@ -1177,20 +1177,19 @@ class DocClaimsTests(unittest.TestCase):
         ci_path = self.repo / ".github/workflows/ci.yml"
         ci_path.write_text(
             ci_path.read_text(encoding="utf-8")
-            + "  benchmark-pr-filter:\n"
-            + "    if: github.event_name == 'pull_request'\n"
+            + "  route:\n"
             + "    runs-on: ubuntu-latest\n"
             + "    steps:\n"
-            + "      - run: python3 ./Scripts/route-benchmark-suites.py\n"
+            + "      - run: python3 ./Scripts/ci-route.py\n"
             + "  benchmark-pr-extended:\n"
-            + "    needs: [benchmark-pr-filter]\n"
+            + "    needs: [route]\n"
             + "    runs-on: macos-26\n"
             + "    if: github.event_name == 'pull_request'\n"
             + "    steps:\n"
             + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-macos-26-baseline.json --compare-base-ref base\n"
             + "  benchmark-pr-extended-gate:\n"
-            + "    needs: [benchmark-pr-filter, benchmark-pr-extended]\n"
-            + "    if: always() && github.event_name == 'pull_request'\n"
+            + "    needs: [route, benchmark-pr-extended]\n"
+            + "    if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
             + "    runs-on: ubuntu-latest\n"
             + "    steps:\n"
             + "      - run: echo ok\n",

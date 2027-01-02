@@ -1014,7 +1014,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     if not pr_is_blocking and full_is_advisory:
         referenced_advisory: set[str] = set()
         for job_name, info in sorted(benchmark_jobs.items()):
-            if job_name.endswith("-history") or job_name in ("benchmark-pr-filter", "benchmark-pr-extended-gate"):
+            if job_name.endswith("-history") or job_name == "benchmark-pr-extended-gate":
                 continue
             has_continue_on_error = bool(
                 re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE)
@@ -1042,7 +1042,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     has_unlabeled_pr_job = False
     has_paired_pr_job = False
     has_full_main_and_release_job = False
-    has_extended_filter_job = False
+    has_route_job = "ci-route.py" in jobs.get("route", {}).get("body", "")
     has_extended_shard_job = False
     has_extended_gate_job = False
     referenced_baselines: set[str] = set()
@@ -1054,9 +1054,12 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         has_coe = bool(re.search(r"^\s*continue-on-error:\s*true\b", body, re.MULTILINE))
         has_header_coe = bool(re.search(r"^\s*continue-on-error:\s*true\b", header, re.MULTILINE))
         if_cond = _extract_job_if_condition(header)
+        # ci.yml routes jobs through Scripts/ci-route.py, whose policy test-ci-route.py covers.
         is_pr_job = "pull_request" in if_cond
         gates_on_label = "labels" in if_cond or "run-benchmarks" in if_cond
-        is_full_job = "refs/heads/main" in if_cond and "workflow_call" in if_cond
+        is_full_job = "outputs.benchmark_full" in if_cond or (
+            "refs/heads/main" in if_cond and "workflow_call" in if_cond
+        )
         uses_paired_base = "--compare-base-ref" in body
         uses_suites_flag = bool(re.search(r"--suites[\s=]+", body))
         is_markdown_job = bool(re.search(r"--tier[\s=]+markdown\b", body))
@@ -1071,19 +1074,12 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
                 )
             continue
 
-        if job_name == "benchmark-pr-filter":
-            has_extended_filter_job = True
-            if "route-benchmark-suites.py" not in body:
-                errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' must invoke Scripts/route-benchmark-suites.py"
-                )
-            continue
-
         if job_name == "benchmark-pr-extended-gate":
             has_extended_gate_job = True
-            if "always()" not in if_cond:
+            # always() would also run in a cancelled run and hold the next push's run back.
+            if "!cancelled()" not in if_cond or "always()" in if_cond:
                 errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' must use always() so skipped shards do not block merges"
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must use !cancelled(), not always(), so it reports on failures without outliving a cancelled run"
                 )
             continue
 
@@ -1170,9 +1166,9 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
             f"contradicting paired PR comparison documented in {BENCHMARK_README_REL}"
         )
     if claims_routed_extended:
-        if not has_extended_filter_job:
+        if not has_route_job:
             errors.append(
-                f"{CI_WORKFLOW_REL} lacks benchmark-pr-filter job, contradicting {BENCHMARK_README_REL}"
+                f"{CI_WORKFLOW_REL} lacks a route job that invokes Scripts/ci-route.py, contradicting {BENCHMARK_README_REL}"
             )
         if not has_extended_shard_job:
             errors.append(

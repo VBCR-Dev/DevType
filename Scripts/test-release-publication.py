@@ -132,11 +132,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/ai-eval.yml", workflow)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
-        # One matrix job, both images. `needs: [test]` waits for every leg, and
-        # fail-fast stays off so a macOS 15 failure still reports Xcode 27.
-        self.assertIn("- runner: macos-15", ci)
-        self.assertIn("- runner: xcode-27", ci)
-        self.assertIn("fail-fast: false", ci)
+        # Separate jobs, so a macOS 15 failure still reports Xcode 27. A tag gets every gate:
+        # no profile is passed, and only a pull request or a push to main picks a smaller one.
+        self.assertIn("runs-on: macos-15", ci)
+        self.assertIn("runs-on: xcode-27", ci)
+        self.assertIn("|| 'full' }}", ci)
+        self.assertNotIn("profile:", workflow)
         package = ci.split("\n  package:\n", 1)[1].split("\n  lint:\n", 1)[0]
         self.assertIn("needs: [test]", package)
         # Reusable workflows inherit github.workflow from the caller. A distinct

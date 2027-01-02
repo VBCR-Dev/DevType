@@ -2,8 +2,8 @@
 #
 # Runs ResourceMetrics.xctestplan on macOS, enforces Tests/ResourceMetricsBaselines.json
 # by default, and uploads structured JSON trend artifacts for XCTMemoryMetric
-# (phys_footprint) and XCTCPUMetric. Invoked via workflow_call from ci.yml on main,
-# tagged releases, and path-filtered pull requests, plus weekly on Monday 06:00 UTC.
+# (phys_footprint) and XCTCPUMetric. Invoked via workflow_call from ci.yml in postsubmit
+# batches, tagged releases, and path-routed pull requests, plus weekly on Monday 06:00 UTC.
 name: Resource Metrics
 
 on:
@@ -51,7 +51,8 @@ jobs:
 
       - name: Run ResourceMetrics.xctestplan
         env:
-          ENFORCE_BASELINES: ${{ github.event_name == 'schedule' || inputs.enforce_baselines }}
+          # A called workflow sees its caller's event and name, and postsubmit.yml is scheduled too.
+          ENFORCE_BASELINES: ${{ inputs.enforce_baselines || (github.event_name == 'schedule' && github.workflow == 'Resource Metrics') }}
         run: |
           args=(--result-bundle .build/ResourceMetrics.xcresult --output .build/resource-metrics-trend.json)
           if [[ "${ENFORCE_BASELINES:-true}" == "true" ]]; then
