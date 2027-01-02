@@ -266,4 +266,9 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
             state.sourcePID = sourcePID
         }
     }
+
+    /// Test seam to inspect the live `repetitionHintsProvider` wired into the coordinator.
+    func repetitionHintsForTesting() -> [String] {
+        repetitionHintsProvider()
+    }
 }

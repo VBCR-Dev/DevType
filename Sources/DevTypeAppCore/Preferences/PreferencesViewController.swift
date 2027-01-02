@@ -733,6 +733,11 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         snippets.refreshSecretsCard()
     }
 
+    /// Re-read AI preferences into the AI pane when loaded (e.g. after toggling proactive completion in the menu bar).
+    func refreshAIPane() {
+        ai.reload()
+    }
+
     func refreshPermissionState() {
         guard isViewLoaded else { return }
         voice.reload()

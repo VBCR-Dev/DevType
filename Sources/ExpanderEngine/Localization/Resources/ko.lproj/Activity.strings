@@ -41,6 +41,7 @@
 "menu.restartEngine" = "확장 실패 — 엔진 재시작";
 "menu.hotkeys.toggle" = "키보드 단축키";
 "menu.conflicts.toggle" = "트리거 충돌 경고";
+"menu.proactiveCompletion.toggle" = "선제적 자동 완성";
 "menu.mute.front" = "최상위 앱 음소거";
 "menu.mute.front.named" = "%@ 음소거";
 "menu.unmute.front" = "최상위 앱 음소거 해제";

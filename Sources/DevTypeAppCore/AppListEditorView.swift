@@ -483,6 +483,13 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     var onAdd: (([String]) -> Void)?
     var onRemove: (([String]) -> Void)?
 
+    /// Controls whether the list's interactive controls accept input.
+    var isEnabled: Bool = true {
+        didSet {
+            applyEnabledState()
+        }
+    }
+
     /// Exposed for tests inspecting the current inline feedback banner message.
     var validationFeedback: String? {
         feedbackBanner.isHidden ? nil : feedbackLabel.stringValue
@@ -561,11 +568,20 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     func refreshQuickAction() {
         if let externalApp = tracker.lastExternalApp {
             quickActionButton.title = config.quickActionTitleFormat(externalApp.localizedName)
-            quickActionButton.isEnabled = true
+            quickActionButton.isEnabled = isEnabled
         } else {
             quickActionButton.title = config.noRecentAppTitle
             quickActionButton.isEnabled = false
         }
+    }
+
+    private func applyEnabledState() {
+        bundleIDField.isEnabled = isEnabled
+        addButton.isEnabled = isEnabled
+        chooseAppButton.isEnabled = isEnabled
+        tableView.isEnabled = isEnabled
+        refreshQuickAction()
+        refreshRemoveButton()
     }
 
     func clearFeedback() {
@@ -761,7 +777,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func refreshRemoveButton() {
-        removeButton.isEnabled = !tableView.selectedRowIndexes.isEmpty
+        removeButton.isEnabled = isEnabled && !tableView.selectedRowIndexes.isEmpty
     }
 
     // MARK: - Actions

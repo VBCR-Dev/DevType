@@ -97,6 +97,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
+    var proactiveCompletionToggleMenuItem: NSMenuItem?
+    /// Refreshes the AI Preferences pane when proactive completion is toggled from the status menu (injectable for tests).
+    var refreshPreferencesAIPane: () -> Void = {
+        PreferencesWindowController.shared.refreshAIPane()
+    }
     var muteFrontmostMenuItem: NSMenuItem?
     var checkForUpdatesMenuItem: NSMenuItem?
     var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]

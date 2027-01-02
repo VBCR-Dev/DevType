@@ -235,6 +235,11 @@ final class PreferencesWindowController: NSWindowController {
         preferences?.refreshSecretsCard()
     }
 
+    /// Re-read AI preferences into the AI pane if Preferences has loaded it.
+    func refreshAIPane() {
+        preferences?.refreshAIPane()
+    }
+
     /// Refreshes live TCC and provider readiness after DevType returns from System Settings.
     func refreshPermissionState() {
         preferences?.refreshPermissionState()

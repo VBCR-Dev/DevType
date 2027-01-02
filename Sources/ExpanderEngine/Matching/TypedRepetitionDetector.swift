@@ -40,6 +40,10 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
     /// process; past this the least-recently-seen entries are dropped.
     public static let maximumTrackedPhrases = 500
 
+    /// Maximum number of confirmed repeated phrases kept in memory for session-scoped
+    /// proactive completion hints. Never persisted to disk or `UserDefaults`.
+    public static let maximumConfirmedPhrases = 16
+
     public struct Candidate: Equatable, Sendable {
         public let text: String
         public let occurrences: Int
@@ -60,6 +64,9 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
     private let lock = UnfairLock()
     /// Salted hash → count. No text.
     private var counts: [String: Entry] = [:]
+    /// Bounded, memory-only recent confirmed candidate phrases (most recent first).
+    /// Populated only after a phrase crosses `repeatThreshold` and cleared on `forgetAll()`.
+    private var confirmedPhrases: [String] = []
     private var tick: UInt64 = 0
     /// Regenerated on every `forgetAll`, so forgetting is not merely dropping the table — the
     /// old hashes become uncomputable even from the same text.
@@ -140,11 +147,30 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
         guard entry.count == Self.repeatThreshold else { return nil }
         // Fires once, on the crossing. The count keeps rising but the offer is not repeated
         // every keystroke afterwards.
-        return Candidate(
+        let candidate = Candidate(
             text: phrase.trimmingCharacters(in: .whitespacesAndNewlines),
             occurrences: entry.count,
             bundleID: bundleID
         )
+        appendConfirmedPhraseLocked(candidate.text)
+        return candidate
+    }
+
+    /// Records a confirmed repetition candidate phrase in the bounded memory-only hint cache.
+    public func recordConfirmedCandidate(_ candidate: Candidate) {
+        let trimmed = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        appendConfirmedPhraseLocked(trimmed)
+        lock.unlock()
+    }
+
+    /// Recent confirmed repetition phrases held strictly in memory for the current session.
+    /// Empty until a phrase crosses `repeatThreshold`, and cleared by `forgetAll()`.
+    public var recentConfirmedPhrases: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return confirmedPhrases
     }
 
     /// Drops a single phrase — "not this one" without switching the feature off.
@@ -160,6 +186,7 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
     public func forgetAll() {
         lock.lock()
         counts.removeAll()
+        confirmedPhrases.removeAll()
         tick = 0
         salt = Self.makeSalt()
         lock.unlock()
@@ -201,6 +228,15 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
             .prefix(overflow)
             .map(\.key)
         for key in doomed { counts[key] = nil }
+    }
+
+    private func appendConfirmedPhraseLocked(_ phrase: String) {
+        let normalized = Self.normalize(phrase)
+        confirmedPhrases.removeAll { Self.normalize($0) == normalized }
+        confirmedPhrases.insert(phrase, at: 0)
+        if confirmedPhrases.count > Self.maximumConfirmedPhrases {
+            confirmedPhrases.removeLast(confirmedPhrases.count - Self.maximumConfirmedPhrases)
+        }
     }
 }
 
