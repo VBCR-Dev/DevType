@@ -268,6 +268,17 @@ final class LibraryBackupStoreTests: XCTestCase {
         let suffixed = LibraryBackupStore.parse("library-save-20261009T120000.000Z-12.bak.json")
         XCTAssertEqual(suffixed?.kind, .save)
         XCTAssertEqual(suffixed?.sequence, 12)
+        XCTAssertEqual(suffixed?.isDirectory, false)
+
+        let dirParsed = LibraryBackupStore.parse("library-pre-merge-import-20261009T120000.000Z.bak.dir")
+        XCTAssertEqual(dirParsed?.kind, .preMergeImport)
+        XCTAssertEqual(dirParsed?.sequence, 0)
+        XCTAssertEqual(dirParsed?.isDirectory, true)
+
+        let dirSuffixed = LibraryBackupStore.parse("library-save-20261009T120000.000Z-3.bak.dir")
+        XCTAssertEqual(dirSuffixed?.kind, .save)
+        XCTAssertEqual(dirSuffixed?.sequence, 3)
+        XCTAssertEqual(dirSuffixed?.isDirectory, true)
     }
 
     func testEntryForRejectsFilesOutsideTheBackupDirectory() throws {
@@ -338,5 +349,168 @@ func testSchedulePruneRunsOffTheCallerAndReports() throws {
         }
         wait(for: [done], timeout: 5)
         XCTAssertEqual(store.entries().count, 20)
+    }
+
+    // MARK: - Directory-format backups (.bak.dir)
+
+    func testDirectoryBackupUsesOwnerOnlyPermissionsDeduplicatesAndSurvivesRelaunch() throws {
+        let clock = Clock(noon)
+        let store = LibraryBackupStore(directory: root, now: { clock.now }, calendar: utc)
+        let secret = SecretModel(title: "API Token")
+        let document = SnippetDocument(
+            groups: [
+                SnippetGroup(name: "Team", snippets: [
+                    SnippetModel(title: ":hello", triggerKeyword: ":hello", replacementText: "world")
+                ])
+            ],
+            secrets: [secret]
+        )
+
+        let first = try store.backUpDirectory(document, kind: .save)
+        XCTAssertTrue(first.created)
+        XCTAssertEqual(first.url.lastPathComponent, "library-save-20261009T120000.000Z.bak.dir")
+        XCTAssertEqual(store.entry(for: first.url)?.isDirectory, true)
+
+        // Verify POSIX permissions: 0o700 on backup bundle and groups/, 0o600 on every JSON file.
+        let fm = FileManager.default
+        let bundleMode = try fm.attributesOfItem(atPath: first.url.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(bundleMode?.intValue, 0o700)
+        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: first.url)
+        let groupsMode = try fm.attributesOfItem(atPath: groupsDir.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(groupsMode?.intValue, 0o700)
+        let manifestMode = try fm.attributesOfItem(
+            atPath: LibraryDirectoryFormat.manifestURL(in: first.url).path
+        )[.posixPermissions] as? NSNumber
+        XCTAssertEqual(manifestMode?.intValue, 0o600)
+        let secretsMode = try fm.attributesOfItem(
+            atPath: LibraryDirectoryFormat.secretsURL(in: first.url).path
+        )[.posixPermissions] as? NSNumber
+        XCTAssertEqual(secretsMode?.intValue, 0o600)
+        let groupFiles = try fm.contentsOfDirectory(atPath: groupsDir.path)
+        XCTAssertEqual(groupFiles.count, 1)
+        let groupFileMode = try fm.attributesOfItem(
+            atPath: groupsDir.appendingPathComponent(groupFiles[0]).path
+        )[.posixPermissions] as? NSNumber
+        XCTAssertEqual(groupFileMode?.intValue, 0o600)
+
+        // Deduplicates identical directory backups in-process via compositeDigest.
+        let duplicate = try store.backUpDirectory(document, kind: .save)
+        XCTAssertFalse(duplicate.created)
+        XCTAssertEqual(duplicate.url.standardizedFileURL.path, first.url.standardizedFileURL.path)
+
+        // A safety backup is never satisfied by a rolling copy.
+        let safety = try store.backUpDirectory(document, kind: .preMergeImport)
+        XCTAssertTrue(safety.created)
+        XCTAssertNotEqual(safety.url.standardizedFileURL.path, first.url.standardizedFileURL.path)
+
+        // A fresh store (relaunch) seeds its newest digest from disk and deduplicates.
+        let relaunched = LibraryBackupStore(directory: root, now: { clock.now }, calendar: utc)
+        let afterRelaunch = try relaunched.backUpDirectory(document, kind: .save)
+        XCTAssertFalse(afterRelaunch.created)
+        XCTAssertEqual(afterRelaunch.url.standardizedFileURL.path, safety.url.standardizedFileURL.path)
+
+        // discard(_:) removes a directory backup bundle cleanly.
+        relaunched.discard(safety.url)
+        XCTAssertFalse(fm.fileExists(atPath: safety.url.path))
+    }
+
+    func testPruneRetainsAndRemovesDirectoryFormatBackupsWithSameRules() throws {
+        let clock = Clock(noon.addingTimeInterval(-1_000 * day))
+        let store = LibraryBackupStore(directory: root, now: { clock.now }, calendar: utc)
+        var rollingURLs: [URL] = []
+        for index in 0..<24 {
+            clock.now = noon.addingTimeInterval(Double(index - 1_000) * day)
+            let doc = SnippetDocument(groups: [
+                SnippetGroup(name: "G", snippets: [
+                    SnippetModel(title: ":\(index)", triggerKeyword: ":\(index)", replacementText: "body-\(index)")
+                ])
+            ])
+            rollingURLs.append(try store.backUpDirectory(doc, kind: .save).url)
+        }
+        var safetyURLs: [URL] = []
+        for index in 0..<12 {
+            clock.now = noon.addingTimeInterval(Double(index - 900) * day)
+            let doc = SnippetDocument(groups: [
+                SnippetGroup(name: "S", snippets: [
+                    SnippetModel(title: ":s\(index)", triggerKeyword: ":s\(index)", replacementText: "safe-\(index)")
+                ])
+            ])
+            safetyURLs.append(try store.backUpDirectory(doc, kind: .preBulkDelete).url)
+        }
+        clock.now = noon
+
+        let report = store.prune()
+        XCTAssertEqual(report.removed, 4 + 2)
+        XCTAssertEqual(report.failed, 0)
+        for (index, url) in rollingURLs.enumerated() {
+            XCTAssertEqual(FileManager.default.fileExists(atPath: url.path), index >= 4, "rolling \(index)")
+        }
+        for (index, url) in safetyURLs.enumerated() {
+            XCTAssertEqual(FileManager.default.fileExists(atPath: url.path), index >= 2, "safety \(index)")
+        }
+    }
+
+    func testDirectoryBackupScansAttachmentsAndSecretsAndFailsClosedOnCorruptNewerOrOverLimit() throws {
+        let clock = Clock(noon)
+        let store = LibraryBackupStore(directory: root, now: { clock.now }, calendar: utc)
+        let secret = SecretModel(title: "Prod Key")
+        let document = SnippetDocument(
+            groups: [
+                SnippetGroup(name: "Media", snippets: [
+                    SnippetModel(
+                        title: ":img",
+                        triggerKeyword: ":img",
+                        replacementText: "",
+                        imagePath: "logo.png"
+                    ),
+                    SnippetModel(
+                        title: ":doc",
+                        triggerKeyword: ":doc",
+                        replacementText: "",
+                        rtfdPath: "note.rtfd"
+                    )
+                ])
+            ],
+            secrets: [secret]
+        )
+        let backupURL = try store.backUpDirectory(document, kind: .preMergeImport).url
+
+        XCTAssertEqual(store.referencedImagePaths(), .scanned(["logo.png"]))
+        XCTAssertEqual(store.referencedRTFDPaths(), .scanned(["note.rtfd"]))
+        XCTAssertEqual(store.referencedSecretIDs(), .scanned([secret.id]))
+
+        // Verify decodeDirectoryBackup enforces aggregate file-count and byte ceilings.
+        XCTAssertThrowsError(try LibraryBackupStore.decodeDirectoryBackup(at: backupURL, maximumFiles: 1)) { error in
+            guard case LibraryConflictRecovery.Failure.oversizedCandidate = error else {
+                return XCTFail("Expected oversizedCandidate for file-count ceiling, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try LibraryBackupStore.decodeDirectoryBackup(at: backupURL, maximumTotalBytes: 16)) { error in
+            guard case LibraryConflictRecovery.Failure.oversizedCandidate = error else {
+                return XCTFail("Expected oversizedCandidate for total-byte ceiling, got \(error)")
+            }
+        }
+
+        // Newer schema version fails closed as unsupported.
+        let newer = SnippetDocument(
+            schemaVersion: SnippetDocument.currentSchemaVersion + 1,
+            groups: [SnippetGroup(name: "Future", snippets: [])]
+        )
+        clock.now = noon.addingTimeInterval(1)
+        let newerURL = try store.backUpDirectory(newer, kind: .save).url
+        XCTAssertEqual(store.referencedImagePaths(), .failedUnsupportedBackup(newerURL))
+        XCTAssertEqual(store.referencedRTFDPaths(), .failedUnsupportedBackup(newerURL))
+        XCTAssertEqual(store.referencedSecretIDs(), .failedUnsupportedBackup(newerURL))
+
+        // Corrupting manifest.json fails closed as unreadable.
+        store.discard(newerURL)
+        try Data("{corrupt".utf8).write(
+            to: LibraryDirectoryFormat.manifestURL(in: backupURL),
+            options: .atomic
+        )
+        let freshStore = LibraryBackupStore(directory: root, now: { clock.now }, calendar: utc)
+        XCTAssertEqual(freshStore.referencedImagePaths(), .failedUnreadableBackup(backupURL))
+        XCTAssertEqual(freshStore.referencedRTFDPaths(), .failedUnreadableBackup(backupURL))
+        XCTAssertEqual(freshStore.referencedSecretIDs(), .failedUnreadableBackup(backupURL))
     }
 }
