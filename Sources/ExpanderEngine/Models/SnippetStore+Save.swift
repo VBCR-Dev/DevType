@@ -212,7 +212,7 @@ extension SnippetStore {
                 }
             }
 
-            var mountWrites: [(store: SnippetStore, groups: [SnippetGroup])] = []
+            var mountWrites: [(store: SnippetStore, before: [SnippetGroup], after: [SnippetGroup])] = []
             for mountID in mountOrder {
                 let mBefore = mountedBeforeByID[mountID] ?? []
                 let mAfter = mountedAfterByID[mountID] ?? []
@@ -248,7 +248,28 @@ extension SnippetStore {
                         nil
                     )
                 }
-                mountWrites.append((store: mountStore, groups: mAfter))
+                mountWrites.append((store: mountStore, before: mBefore, after: mAfter))
+            }
+
+            var committedMounts: [(store: SnippetStore, before: [SnippetGroup])] = []
+            let rollbackCommittedMounts: () -> Void = {
+                for committed in committedMounts.reversed() {
+                    let rollbackOutcome = committed.store.saveGroups(committed.before)
+                    if !rollbackOutcome.didSave {
+                        DevTypeLog.store.error(
+                            "[Store] Rollback of mounted library failed outcome=\(rollbackOutcome.diagnosticLabel, privacy: .public)"
+                        )
+                    }
+                }
+            }
+
+            for write in mountWrites {
+                let outcome = write.store.saveGroups(write.after)
+                guard outcome.didSave else {
+                    rollbackCommittedMounts()
+                    return (.refused(outcome), nil)
+                }
+                committedMounts.append((store: write.store, before: write.before))
             }
 
             let primaryChanged = primaryAfter != primaryBefore
@@ -264,17 +285,11 @@ extension SnippetStore {
                     origin: origin
                 )
                 guard commit.write.outcome.didSave else {
+                    rollbackCommittedMounts()
                     return (.refused(commit.write.outcome), commit.notify)
                 }
                 committedPrimary = sanitizedPrimary
                 primaryNotify = commit.notify
-            }
-
-            for write in mountWrites {
-                let outcome = write.store.saveGroups(write.groups)
-                guard outcome.didSave else {
-                    return (.refused(outcome), primaryNotify)
-                }
             }
 
             let mergedAfter = committedPrimary + coordinator.mountedGroups()
