@@ -253,6 +253,11 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
         return true
     }
 
+    /// Test seam to read the live repetition hints supplied by `repetitionHintsProvider`.
+    func repetitionHintsForTesting() -> [String] {
+        repetitionHintsProvider()
+    }
+
     /// Test seam to stage a visible suggestion without running a live model backend.
     func stageSuggestionForTesting(
         _ suggestion: String,

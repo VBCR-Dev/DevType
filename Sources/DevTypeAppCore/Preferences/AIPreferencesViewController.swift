@@ -79,6 +79,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let routeLocalityProvider: (AIProviderMode) -> AIDataLocality
     private var modelObserverToken: UUID?
     private var styleMemoryObserverToken: UUID?
+    private var preferencesObserver: NSObjectProtocol?
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
@@ -188,6 +189,45 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     }
 
     let allowlistEditor: AppListEditorView
+    let proactiveCompletionSwitch = NSSwitch()
+    private var proactiveDebounceSliderRow: AccessibleSliderRow?
+    private let proactiveUnreadableBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
+        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
+        borderWidth: 1,
+        cornerRadius: 8,
+        observesDisplayOptions: true
+    )
+    private let proactiveUnreadableLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private var proactiveUnreadableResetButton: CapsuleButton?
+    private let proactiveAllowlistSummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .footnote, weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private let proactiveBlocklistSummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .footnote, weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    var proactiveAllowlistDisclosureButton: AccessibleDisclosureButton?
+    var proactiveBlocklistDisclosureButton: AccessibleDisclosureButton?
+    private let proactiveAllowlistContainer = PreferenceRowView()
+    private let proactiveBlocklistContainer = PreferenceRowView()
+    let proactiveAllowlistEditor: AppListEditorView
+    let proactiveBlocklistEditor: AppListEditorView
+
+    var proactiveDebounceSliderForTesting: NSSlider? { proactiveDebounceSliderRow?.slider }
+    var proactiveDebounceValueTextForTesting: String { proactiveDebounceSliderRow?.valueLabel.stringValue ?? "" }
+    var isProactiveUnreadableBannerHiddenForTesting: Bool { proactiveUnreadableBanner.isHidden }
+    var proactiveUnreadableResetButtonForTesting: NSButton? { proactiveUnreadableResetButton }
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
 
@@ -218,6 +258,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         self.cloudKeyAccess = cloudKeyAccess
         self.routeLocalityProvider = routeLocalityProvider
         allowlistEditor = Self.makeAllowlistEditor()
+        proactiveAllowlistEditor = Self.makeProactiveAllowlistEditor()
+        proactiveBlocklistEditor = Self.makeProactiveBlocklistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
             for bundleID in bundleIDs {
@@ -227,6 +269,37 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         allowlistEditor.onRemove = { [weak self] bundleIDs in
             AIPreferences.removeTypedPathApps(bundleIDs)
+            self?.reload()
+        }
+        proactiveAllowlistEditor.onAdd = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AIPreferences.addProactiveCompletionAllowlistApp(bundleID)
+            }
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self?.reload()
+        }
+        proactiveAllowlistEditor.onRemove = { [weak self] bundleIDs in
+            AIPreferences.removeProactiveCompletionAllowlistApps(bundleIDs)
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self?.reload()
+        }
+        proactiveBlocklistEditor.onAdd = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AIPreferences.addProactiveCompletionBlocklistApp(bundleID)
+            }
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self?.reload()
+        }
+        proactiveBlocklistEditor.onRemove = { [weak self] bundleIDs in
+            AIPreferences.removeProactiveCompletionBlocklistApps(bundleIDs)
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self?.reload()
+        }
+        preferencesObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             self?.reload()
         }
         modelObserverToken = modelStorage.addObserver { [weak self] modelID, state in
@@ -250,6 +323,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         if let token = styleMemoryObserverToken {
             styleMemoryStore.removeListener(token)
         }
+        if let observer = preferencesObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         localModelScanTask?.cancel()
         availabilityRefreshTask?.cancel()
         cloudKeyValidationTask?.cancel()
@@ -265,6 +341,46 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
                 quickActionSymbol: "plus.app",
                 quickActionTitleFormat: { loc.s("prefs.ai.allowlist.allowRecent", $0) },
+                noRecentAppTitle: loc.s("applist.noRecentApp"),
+                chooseAppTitle: loc.s("appscope.chooseApp"),
+                addTitle: loc.s("common.add"),
+                removeTitle: loc.s("common.remove"),
+                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
+                selfExcludedMessage: loc.s("applist.error.selfExcluded")
+            )
+        )
+    }
+
+    private static func makeProactiveAllowlistEditor() -> AppListEditorView {
+        let loc = LocalizationManager.shared
+        return AppListEditorView(
+            configuration: AppListEditorConfiguration(
+                columnIdentifier: "proactiveAllow",
+                tableAccessibilityLabel: loc.s("prefs.ai.proactive.allowlist"),
+                emptyMessage: loc.s("prefs.ai.proactive.allowlist.empty"),
+                bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
+                quickActionSymbol: "plus.app",
+                quickActionTitleFormat: { loc.s("prefs.ai.allowlist.allowRecent", $0) },
+                noRecentAppTitle: loc.s("applist.noRecentApp"),
+                chooseAppTitle: loc.s("appscope.chooseApp"),
+                addTitle: loc.s("common.add"),
+                removeTitle: loc.s("common.remove"),
+                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
+                selfExcludedMessage: loc.s("applist.error.selfExcluded")
+            )
+        )
+    }
+
+    private static func makeProactiveBlocklistEditor() -> AppListEditorView {
+        let loc = LocalizationManager.shared
+        return AppListEditorView(
+            configuration: AppListEditorConfiguration(
+                columnIdentifier: "proactiveBlock",
+                tableAccessibilityLabel: loc.s("prefs.ai.proactive.blocklist"),
+                emptyMessage: loc.s("prefs.ai.proactive.blocklist.empty"),
+                bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
+                quickActionSymbol: "minus.circle",
+                quickActionTitleFormat: { loc.s("prefs.ai.proactive.blocklist.blockRecent", $0) },
                 noRecentAppTitle: loc.s("applist.noRecentApp"),
                 chooseAppTitle: loc.s("appscope.chooseApp"),
                 addTitle: loc.s("common.add"),
@@ -475,6 +591,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         stackInCard(behaviorCard, views: behaviorRows)
 
+        // Proactive typing (pause-debounced inline completions)
+        let proactiveTypingCard = makeProactiveTypingCard()
+
         // Writing memory (encrypted local style profile)
         let writingMemoryCard = makeWritingMemoryCard()
 
@@ -607,7 +726,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
         stackInCard(allowCard, views: [allowHint, allowlistEditor])
 
-        let cards = [enableCard, hotkeyCard, behaviorCard, writingMemoryCard, modesCard, allowCard]
+        let cards = [
+            enableCard,
+            hotkeyCard,
+            behaviorCard,
+            proactiveTypingCard,
+            writingMemoryCard,
+            modesCard,
+            allowCard
+        ]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -661,9 +788,258 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             popup.selectItem(at: index)
         }
         refreshOutputModesSummary()
+        refreshProactiveTypingUI()
         refreshWritingMemoryUI()
         allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
         allowlistEditor.refreshQuickAction()
+    }
+
+    private func makeProactiveTypingCard() -> GlassCardView {
+        let card = makeCard(title: loc.s("prefs.ai.proactive.card"), symbol: "text.badge.star")
+
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.ai.proactive.enable"),
+            toggle: proactiveCompletionSwitch,
+            action: #selector(proactiveCompletionEnabledChanged)
+        )
+
+        let shortcutSummary = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.proactive.shortcuts"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        shortcutSummary.translatesAutoresizingMaskIntoConstraints = false
+
+        let range = AIPreferences.proactiveCompletionDebounceMsRange
+        let debounceRow = AccessibleSliderRow(
+            title: loc.s("prefs.ai.proactive.debounce"),
+            accessibilityLabel: loc.s("prefs.ai.proactive.debounce"),
+            range: Double(range.lowerBound)...Double(range.upperBound),
+            value: Double(AIPreferences.proactiveCompletionDebounceMs),
+            sliderWidth: 180,
+            valueLabelWidth: 64,
+            titleStyle: .callout,
+            titleWeight: .medium,
+            onValueChanged: { [weak self] rawValue in
+                self?.proactiveDebounceChanged(rawValue)
+            },
+            formatValue: { [loc] value in
+                let rounded = Self.snappedProactiveDebounceMs(value)
+                return loc.s("prefs.ai.proactive.debounce.value", rounded)
+            }
+        )
+        proactiveDebounceSliderRow = debounceRow
+
+        let debounceHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.proactive.debounce.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        debounceHint.translatesAutoresizingMaskIntoConstraints = false
+
+        // Unreadable-list recovery banner
+        proactiveUnreadableBanner.translatesAutoresizingMaskIntoConstraints = false
+        proactiveUnreadableBanner.isHidden = true
+        proactiveUnreadableLabel.translatesAutoresizingMaskIntoConstraints = false
+        proactiveUnreadableLabel.stringValue = loc.s("prefs.ai.proactive.unreadable.warning")
+
+        let resetListsButton = CapsuleButton(
+            title: loc.s("prefs.ai.proactive.unreadable.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .destructive,
+            target: self,
+            action: #selector(resetUnreadableProactiveListsClicked)
+        )
+        proactiveUnreadableResetButton = resetListsButton
+
+        let warningStack = NSStackView(views: [proactiveUnreadableLabel, resetListsButton])
+        warningStack.orientation = .vertical
+        warningStack.alignment = .leading
+        warningStack.spacing = 8
+        warningStack.translatesAutoresizingMaskIntoConstraints = false
+        proactiveUnreadableBanner.addSubview(warningStack)
+        NSLayoutConstraint.activate([
+            warningStack.topAnchor.constraint(equalTo: proactiveUnreadableBanner.topAnchor, constant: 10),
+            warningStack.leadingAnchor.constraint(equalTo: proactiveUnreadableBanner.leadingAnchor, constant: 12),
+            warningStack.trailingAnchor.constraint(equalTo: proactiveUnreadableBanner.trailingAnchor, constant: -12),
+            warningStack.bottomAnchor.constraint(equalTo: proactiveUnreadableBanner.bottomAnchor, constant: -10),
+            proactiveUnreadableLabel.widthAnchor.constraint(equalTo: warningStack.widthAnchor)
+        ])
+
+        // Collapsible allowlist editor
+        let allowlistSection = makeCollapsibleProactiveListSection(
+            summaryLabel: proactiveAllowlistSummaryLabel,
+            container: proactiveAllowlistContainer,
+            editor: proactiveAllowlistEditor,
+            hintKey: "prefs.ai.proactive.allowlist.hint",
+            collapsedTitleKey: "prefs.ai.proactive.allowlist.show",
+            expandedTitleKey: "prefs.ai.proactive.allowlist.hide"
+        )
+        proactiveAllowlistDisclosureButton = allowlistSection.disclosure
+
+        // Collapsible blocklist editor
+        let blocklistSection = makeCollapsibleProactiveListSection(
+            summaryLabel: proactiveBlocklistSummaryLabel,
+            container: proactiveBlocklistContainer,
+            editor: proactiveBlocklistEditor,
+            hintKey: "prefs.ai.proactive.blocklist.hint",
+            collapsedTitleKey: "prefs.ai.proactive.blocklist.show",
+            expandedTitleKey: "prefs.ai.proactive.blocklist.hide"
+        )
+        proactiveBlocklistDisclosureButton = blocklistSection.disclosure
+
+        let allowDivider = DevTypeTheme.makeHairline()
+        let blockDivider = DevTypeTheme.makeHairline()
+
+        stackInCard(
+            card,
+            views: [
+                enableRow,
+                shortcutSummary,
+                debounceRow,
+                debounceHint,
+                proactiveUnreadableBanner,
+                allowDivider,
+                allowlistSection.headerRow,
+                proactiveAllowlistContainer,
+                blockDivider,
+                blocklistSection.headerRow,
+                proactiveBlocklistContainer
+            ]
+        )
+        if let cardStack = allowDivider.superview {
+            proactiveUnreadableBanner.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            allowDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            blockDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+        }
+        refreshProactiveTypingUI()
+        return card
+    }
+
+    private func makeCollapsibleProactiveListSection(
+        summaryLabel: NSTextField,
+        container: PreferenceRowView,
+        editor: AppListEditorView,
+        hintKey: String,
+        collapsedTitleKey: String,
+        expandedTitleKey: String
+    ) -> (headerRow: NSView, disclosure: AccessibleDisclosureButton) {
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let disclosure = AccessibleDisclosureButton(
+            collapsedTitle: loc.s(collapsedTitleKey),
+            expandedTitle: loc.s(expandedTitleKey),
+            targetContainer: container,
+            isExpanded: false
+        )
+
+        let headerRow = PreferenceRowView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(summaryLabel)
+        headerRow.addSubview(disclosure)
+        NSLayoutConstraint.activate([
+            summaryLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            summaryLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: disclosure.leadingAnchor, constant: -12),
+            disclosure.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            disclosure.topAnchor.constraint(greaterThanOrEqualTo: headerRow.topAnchor),
+            disclosure.bottomAnchor.constraint(lessThanOrEqualTo: headerRow.bottomAnchor),
+            disclosure.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
+        ])
+
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let hintLabel = DevTypeTheme.makeLabel(
+            loc.s(hintKey),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let innerStack = NSStackView(views: [hintLabel, editor])
+        innerStack.orientation = .vertical
+        innerStack.alignment = .leading
+        innerStack.spacing = 6
+        innerStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(innerStack)
+        NSLayoutConstraint.activate([
+            innerStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            innerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            innerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            innerStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            hintLabel.widthAnchor.constraint(equalTo: innerStack.widthAnchor),
+            editor.widthAnchor.constraint(equalTo: innerStack.widthAnchor)
+        ])
+
+        return (headerRow, disclosure)
+    }
+
+    private static func snappedProactiveDebounceMs(_ rawValue: Double) -> Int {
+        let range = AIPreferences.proactiveCompletionDebounceMsRange
+        let rounded = Int((rawValue / 50.0).rounded()) * 50
+        return min(range.upperBound, max(range.lowerBound, rounded))
+    }
+
+    func refreshProactiveTypingUI() {
+        proactiveCompletionSwitch.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
+        proactiveDebounceSliderRow?.setValue(Double(AIPreferences.proactiveCompletionDebounceMs))
+
+        let allowlistUnreadable = AIPreferences.proactiveCompletionAllowlistIsUnreadable
+        let blocklistUnreadable = AIPreferences.proactiveCompletionBlocklistIsUnreadable
+        proactiveUnreadableBanner.isHidden = !(allowlistUnreadable || blocklistUnreadable)
+        proactiveUnreadableLabel.stringValue = loc.s("prefs.ai.proactive.unreadable.warning")
+
+        let allowlist = AIPreferences.proactiveCompletionAllowlist
+        if allowlist.isEmpty {
+            proactiveAllowlistSummaryLabel.stringValue = loc.s("prefs.ai.proactive.allowlist.summary.all")
+        } else {
+            proactiveAllowlistSummaryLabel.stringValue = loc.s(
+                "prefs.ai.proactive.allowlist.summary.count",
+                allowlist.count
+            )
+        }
+        proactiveAllowlistEditor.setItems(allowlist)
+        proactiveAllowlistEditor.refreshQuickAction()
+
+        let blocklist = AIPreferences.proactiveCompletionBlocklist
+        proactiveBlocklistSummaryLabel.stringValue = loc.s(
+            "prefs.ai.proactive.blocklist.summary.count",
+            blocklist.count
+        )
+        proactiveBlocklistEditor.setItems(blocklist)
+        proactiveBlocklistEditor.refreshQuickAction()
+    }
+
+    @objc private func proactiveCompletionEnabledChanged() {
+        let enabled = proactiveCompletionSwitch.state == .on
+        AIPreferences.isProactiveCompletionEnabled = enabled
+        if !enabled {
+            EventTapEngine.shared.proactiveCompletionScheduler.cancel(reason: .disabled)
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        refreshProactiveTypingUI()
+    }
+
+    private func proactiveDebounceChanged(_ rawValue: Double) {
+        let snapped = Self.snappedProactiveDebounceMs(rawValue)
+        AIPreferences.proactiveCompletionDebounceMs = snapped
+        proactiveDebounceSliderRow?.setValue(Double(snapped))
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func resetUnreadableProactiveListsClicked() {
+        if AIPreferences.proactiveCompletionAllowlistIsUnreadable {
+            UserDefaults.standard.removeObject(forKey: AIPreferences.proactiveCompletionAllowlistKey)
+        }
+        if AIPreferences.proactiveCompletionBlocklistIsUnreadable {
+            UserDefaults.standard.removeObject(forKey: AIPreferences.proactiveCompletionBlocklistKey)
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        refreshProactiveTypingUI()
     }
 
     private func makeWritingMemoryCard() -> GlassCardView {

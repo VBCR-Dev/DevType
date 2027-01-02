@@ -27,6 +27,7 @@ extension AppDelegate {
     func wireRepetitionSuggestions() {
         EventTapEngine.shared.onRepetitionNoticed = { [weak self] candidate in
             guard let self else { return }
+            self.proactiveRepetitionHintStore.record(candidate)
             WritingStyleMemoryStore.shared.recordRepeatedPhrase(
                 candidate.text,
                 bundleID: candidate.bundleID,

@@ -492,3 +492,7 @@
 "home.action.openRecovery" = "権限の復旧を開く";
 "home.try.hint.paused" = "展開は一時停止中です。ここでトリガーを試すには再開してください。";
 "home.try.placeholder.paused" = "トリガーを試すには展開を再開してください…";
+"menu.proactive.toggle" = "プロアクティブ補完";
+"menu.proactive.front" = "最前面アプリのプロアクティブ補完";
+"menu.proactive.enable.front.named" = "%@ でプロアクティブ補完を有効にする";
+"menu.proactive.disable.front.named" = "%@ でプロアクティブ補完を無効にする";

@@ -82,13 +82,14 @@ final class AISnippetsPreferencesTests: XCTestCase {
         pane.reload()
 
         let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
-        XCTAssertEqual(cards.count, 6, "AI pane should present six focused GlassCardView cards")
+        XCTAssertEqual(cards.count, 7, "AI pane should present seven focused GlassCardView cards")
         XCTAssertEqual(
             cards.map { $0.accessibilityLabel() ?? "" },
             [
                 loc.s("prefs.ai.enable.card"),
                 loc.s("prefs.ai.hotkey"),
                 loc.s("prefs.ai.behavior"),
+                loc.s("prefs.ai.proactive.card"),
                 loc.s("prefs.ai.writingMemory.card"),
                 loc.s("prefs.ai.outputModes"),
                 loc.s("prefs.ai.allowlist")
@@ -106,6 +107,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
                 loc.s("prefs.ai.removeMarkdown"),
                 loc.s("prefs.ai.semanticRouting"),
                 loc.s("prefs.ai.tagSuggestions"),
+                loc.s("prefs.ai.proactive.enable"),
                 loc.s("prefs.ai.writingMemory.enable")
             ]
         )

@@ -26,6 +26,11 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
 
     public static let shared = TypedRepetitionDetector()
 
+    /// Posted synchronously after `forgetAll()` clears tracked hashes and rotates the salt.
+    /// Subscribers holding in-memory candidate phrases (such as proactive completion hints)
+    /// observe this notification to purge cached phrases immediately.
+    public static let didForgetAllNotification = Notification.Name("devtype.typedRepetitionDetector.didForgetAll")
+
     /// How many times a phrase must recur before it is worth offering.
     public static let repeatThreshold = 3
 
@@ -163,6 +168,7 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
         tick = 0
         salt = Self.makeSalt()
         lock.unlock()
+        NotificationCenter.default.post(name: Self.didForgetAllNotification, object: self)
     }
 
     /// A hash *of the salt*, so a test can prove `forgetAll` rotated the key without the salt

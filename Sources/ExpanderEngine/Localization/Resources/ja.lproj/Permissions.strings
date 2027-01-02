@@ -461,3 +461,5 @@
 "onboarding.voice.setUpLater" = "あとで環境設定から音声入力を設定…";
 "onboarding.reset.available" = "「%@」も使えます。";
 "onboarding.login.approved" = "承認されました。ログイン時に DevType が開きます。";
+"onboarding.proactive.title" = "プロアクティブ入力補完（オプション）";
+"onboarding.proactive.body" = "入力の一時停止後にインライン補完を提案します。Tab で全文採用、Option+Right で次の単語を採用、Escape で閉じます。デフォルトではオフです。";

@@ -25,6 +25,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretSessionLockdownCoordinator: SecretSessionLockdownCoordinator?
     var onboardingReadinessCoordinator: OnboardingReadinessCoordinator = .shared
     var proactiveCompletionCoordinator: ProactiveCompletionCoordinator?
+    let proactiveRepetitionHintStore = ProactiveRepetitionHintStore()
+    var repetitionForgetObserver: NSObjectProtocol?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -97,7 +99,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
+    var proactiveCompletionToggleMenuItem: NSMenuItem?
     var muteFrontmostMenuItem: NSMenuItem?
+    var proactiveCompletionFrontmostMenuItem: NSMenuItem?
     var checkForUpdatesMenuItem: NSMenuItem?
     var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]
     var renderedMenuOperationIDs: [UUID] = []
@@ -467,6 +471,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            if !AIPreferences.isProactiveCompletionEnabled {
+                self?.cancelActiveProactiveCompletionForDisabledState()
+            }
             self?.updateDynamicMenuItems()
             self?.syncVoiceEventTapConfiguration()
         }
@@ -689,6 +696,8 @@ extension AppDelegate {
     var statusToggleMenuItemForTesting: NSMenuItem? { statusToggleMenuItem }
     var pauseTemporarilyMenuItemForTesting: NSMenuItem? { pauseTemporarilyMenuItem }
     var muteFrontmostMenuItemForTesting: NSMenuItem? { muteFrontmostMenuItem }
+    var proactiveCompletionToggleMenuItemForTesting: NSMenuItem? { proactiveCompletionToggleMenuItem }
+    var proactiveCompletionFrontmostMenuItemForTesting: NSMenuItem? { proactiveCompletionFrontmostMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
     var focusActivityHUDMenuItemForTesting: NSMenuItem? { focusActivityHUDMenuItem }

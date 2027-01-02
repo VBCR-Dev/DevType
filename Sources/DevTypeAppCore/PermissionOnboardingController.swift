@@ -126,6 +126,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let isTerminatingProvider: () -> Bool
     private let isVoiceOverEnabledProvider: () -> Bool
     private let voiceShortcutProvider: () -> DevTypeShortcut?
+    private let aiAvailabilityProvider: () -> AIModelAvailability
     private let openPreferencesHandler: ((PreferencesTab) -> Void)?
     private let resetFlow: PermissionResetFlow
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
@@ -216,6 +217,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let loginItemRow: SetupLoginItemRowView
+    private let proactiveTypingContainer = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let proactiveTypingTitleLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .callout,
+        weight: .semibold,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private let proactiveTypingBodyLabel = AutoWrappingLabel()
+    private let proactiveTypingSwitch = NSSwitch()
+    private var preferencesObserver: NSObjectProtocol?
     private let textSizeRow = SetupTextSizeRowView()
     /// The way to the same options on every step without the text size row.
     private let accessibilityOptionsButton = DevTypeTheme.makeButton(
@@ -408,6 +426,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         isVoiceOverEnabledProvider: @escaping () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled },
         voiceShortcutProvider: @escaping () -> DevTypeShortcut? = { HotkeyPreferences.voiceShortcut },
+        aiAvailabilityProvider: @escaping () -> AIModelAvailability = { AITextTransformSupport.availability },
         loginItem: LoginItemControlling = LoginItemController.shared,
         openPreferencesHandler: ((PreferencesTab) -> Void)? = nil,
         resetHandler: PermissionResetFlow.Handler? = PermissionResetFlow.liveHandler(),
@@ -456,6 +475,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.closeSheetPresenter = closeSheetPresenter
         self.isVoiceOverEnabledProvider = isVoiceOverEnabledProvider
         self.voiceShortcutProvider = voiceShortcutProvider
+        self.aiAvailabilityProvider = aiAvailabilityProvider
         self.loginItemRow = SetupLoginItemRowView(controller: loginItem)
         self.openPreferencesHandler = openPreferencesHandler
         self.resetFlow = PermissionResetFlow(
@@ -507,6 +527,13 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             self?.handleDragCompanionPermissionGranted(kind: kind, snapshot: snapshot)
         }
         resetFlow.onRunningChanged = { [weak self] in self?.render() }
+        preferencesObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshProactiveTypingCard()
+        }
         resetFlow.onFailure = { [weak self] message in
             guard let self else { return }
             self.refreshCoordinator(false)
@@ -536,6 +563,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         if let preferencesCloseObserver {
             NotificationCenter.default.removeObserver(preferencesCloseObserver)
+        }
+        if let preferencesObserver {
+            NotificationCenter.default.removeObserver(preferencesObserver)
         }
     }
 
@@ -729,6 +759,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         setupSandboxContainer()
         setupVoiceContainer()
         setupLoginItemContainer()
+        setupProactiveTypingContainer()
         setupAccessibilityOptions()
         resetButton.target = self
         resetButton.action = #selector(resetPermissionsAction)
@@ -748,6 +779,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             limitedModeBanner,
             textSizeRow,
             loginItemContainer,
+            proactiveTypingContainer,
             accessibilityOptionsButton,
             voiceContainer,
             troubleshootingSeparator,
@@ -1268,6 +1300,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         sandboxContainer.isHidden = !isDone
         voiceContainer.isHidden = !isDone
         loginItemContainer.isHidden = !isDone
+        let showsProactiveTyping = isDone && aiAvailabilityProvider() == .available
+        proactiveTypingContainer.isHidden = !showsProactiveTyping
+        if showsProactiveTyping {
+            refreshProactiveTypingCard()
+        }
         // Before anything has to be read, whichever step that is. The other steps link to the same
         // options, so exactly one of the two is on screen.
         let activeSteps = currentActiveSteps
@@ -2187,6 +2224,75 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         ])
     }
 
+    private func setupProactiveTypingContainer() {
+        proactiveTypingContainer.translatesAutoresizingMaskIntoConstraints = false
+        proactiveTypingContainer.isHidden = true
+
+        proactiveTypingTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        proactiveTypingTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        proactiveTypingSwitch.translatesAutoresizingMaskIntoConstraints = false
+        proactiveTypingSwitch.controlSize = .small
+        proactiveTypingSwitch.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
+        proactiveTypingSwitch.target = self
+        proactiveTypingSwitch.action = #selector(proactiveTypingToggled)
+
+        proactiveTypingBodyLabel.dtBindFont(style: .caption2)
+        proactiveTypingBodyLabel.textColor = DevTypeTheme.textSecondary
+        proactiveTypingBodyLabel.translatesAutoresizingMaskIntoConstraints = false
+        proactiveTypingBodyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        proactiveTypingContainer.addSubview(proactiveTypingTitleLabel)
+        proactiveTypingContainer.addSubview(proactiveTypingSwitch)
+        proactiveTypingContainer.addSubview(proactiveTypingBodyLabel)
+        NSLayoutConstraint.activate([
+            proactiveTypingTitleLabel.topAnchor.constraint(equalTo: proactiveTypingContainer.topAnchor, constant: 10),
+            proactiveTypingTitleLabel.leadingAnchor.constraint(
+                equalTo: proactiveTypingContainer.leadingAnchor,
+                constant: 12
+            ),
+            proactiveTypingTitleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: proactiveTypingSwitch.leadingAnchor,
+                constant: -12
+            ),
+
+            proactiveTypingSwitch.centerYAnchor.constraint(equalTo: proactiveTypingTitleLabel.centerYAnchor),
+            proactiveTypingSwitch.trailingAnchor.constraint(
+                equalTo: proactiveTypingContainer.trailingAnchor,
+                constant: -12
+            ),
+
+            proactiveTypingBodyLabel.topAnchor.constraint(
+                equalTo: proactiveTypingTitleLabel.bottomAnchor,
+                constant: 6
+            ),
+            proactiveTypingBodyLabel.leadingAnchor.constraint(equalTo: proactiveTypingTitleLabel.leadingAnchor),
+            proactiveTypingBodyLabel.trailingAnchor.constraint(equalTo: proactiveTypingSwitch.trailingAnchor),
+            proactiveTypingBodyLabel.bottomAnchor.constraint(
+                equalTo: proactiveTypingContainer.bottomAnchor,
+                constant: -12
+            )
+        ])
+    }
+
+    private func refreshProactiveTypingCard() {
+        guard isViewLoaded else { return }
+        let title = loc.s("onboarding.proactive.title")
+        proactiveTypingTitleLabel.stringValue = title
+        proactiveTypingBodyLabel.stringValue = loc.s("onboarding.proactive.body")
+        proactiveTypingSwitch.setAccessibilityLabel(title)
+        proactiveTypingSwitch.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
+    }
+
+    @objc private func proactiveTypingToggled() {
+        let enabled = proactiveTypingSwitch.state == .on
+        AIPreferences.isProactiveCompletionEnabled = enabled
+        if !enabled {
+            EventTapEngine.shared.proactiveCompletionScheduler.cancel(reason: .disabled)
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     // MARK: - Accessibility options
 
     private func setupAccessibilityOptions() {
@@ -2993,6 +3099,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var voiceShortcutTextForTesting: String { voiceShortcutLabel.stringValue }
     var setUpVoiceButtonForTesting: NSButton { setUpVoiceButton }
     var loginItemRowForTesting: SetupLoginItemRowView { loginItemRow }
+    var isProactiveTypingCardHiddenForTesting: Bool { proactiveTypingContainer.isHidden }
+    var proactiveTypingSwitchForTesting: NSSwitch { proactiveTypingSwitch }
     var textSizeRowForTesting: SetupTextSizeRowView { textSizeRow }
     var accessibilityOptionsButtonForTesting: NSButton { accessibilityOptionsButton }
     var resetButtonForTesting: NSButton { resetButton }

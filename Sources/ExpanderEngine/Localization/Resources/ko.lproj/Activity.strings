@@ -492,3 +492,7 @@
 "home.action.openRecovery" = "권한 복구 열기";
 "home.try.hint.paused" = "확장이 일시 정지되었습니다. 여기서 트리거를 입력해 보려면 재개하세요.";
 "home.try.placeholder.paused" = "트리거를 입력해 보려면 확장을 재개하세요…";
+"menu.proactive.toggle" = "선제적 자동 완성";
+"menu.proactive.front" = "최전면 앱 선제적 자동 완성";
+"menu.proactive.enable.front.named" = "%@에서 선제적 자동 완성 켜기";
+"menu.proactive.disable.front.named" = "%@에서 선제적 자동 완성 끄기";

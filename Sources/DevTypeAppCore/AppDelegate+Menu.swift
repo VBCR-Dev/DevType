@@ -490,6 +490,15 @@ extension AppDelegate {
         menu.addItem(conflictsItem)
         conflictsToggleMenuItem = conflictsItem
 
+        let proactiveItem = item(
+            loc.s("menu.proactive.toggle"),
+            "sparkles",
+            #selector(toggleProactiveCompletions(_:))
+        )
+        proactiveItem.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
+        menu.addItem(proactiveItem)
+        proactiveCompletionToggleMenuItem = proactiveItem
+
         menu.addItem(NSMenuItem.separator())
 
         // Muting the frontmost app is contextual, so it stays in the menu bar.
@@ -499,6 +508,15 @@ extension AppDelegate {
         muteFrontmostMenuItem = muteItem
         refreshMuteFrontmostMenuItem()
         menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
+
+        let proactiveFrontmostItem = item(
+            loc.s("menu.proactive.front"),
+            "sparkles",
+            #selector(toggleProactiveCompletionFrontmostApp(_:))
+        )
+        menu.addItem(proactiveFrontmostItem)
+        proactiveCompletionFrontmostMenuItem = proactiveFrontmostItem
+        refreshProactiveCompletionFrontmostMenuItem()
 
         menu.addItem(NSMenuItem.separator())
 
@@ -613,7 +631,9 @@ extension AppDelegate {
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
+        proactiveCompletionToggleMenuItem?.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
         refreshMuteFrontmostMenuItem()
+        refreshProactiveCompletionFrontmostMenuItem()
         refreshCheckForUpdatesMenuItem()
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
 
@@ -1092,6 +1112,19 @@ extension AppDelegate {
         rebuildMenu()
     }
 
+    @objc func toggleProactiveCompletions(_ sender: Any?) {
+        let newValue = !AIPreferences.isProactiveCompletionEnabled
+        AIPreferences.isProactiveCompletionEnabled = newValue
+        DevTypeLog.app.info(
+            "[App] proactive completions \(newValue ? "enabled" : "disabled", privacy: .public) from status menu"
+        )
+        if !newValue {
+            cancelActiveProactiveCompletionForDisabledState()
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        updateDynamicMenuItems()
+    }
+
     @objc private func diagnoseSecureInput(_ sender: NSMenuItem) {
         let lockStatus = SecureInputMonitor.shared.checkLockStatus()
         DevTypeLog.secureInput.info(
@@ -1215,6 +1248,97 @@ extension AppDelegate {
         EventTapEngine.shared.refreshAppRuleContext()
         refreshMuteFrontmostMenuItem()
         refreshStatusItemUI()
+    }
+
+    /// Resolves the frontmost application for contextual proactive-completion toggling.
+    /// Returns `nil` when the frontmost app is DevType itself (matching
+    /// `AIPreferences.isProactiveCompletionAllowed(bundleID:)`) or cannot be identified.
+    func resolveProactiveCompletionTargetApp() -> (bundleID: String, displayName: String)? {
+        guard let rawFrontmost = frontmostAppBundleIDProvider()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawFrontmost.isEmpty,
+              !isOwnBundleIdentifier(rawFrontmost) else {
+            return nil
+        }
+        if let tracked = lastExternalAppTracker.lastExternalApp,
+           tracked.bundleIdentifier.caseInsensitiveCompare(rawFrontmost) == .orderedSame {
+            return (rawFrontmost, tracked.localizedName)
+        }
+        if let frontmostApp = NSWorkspace.shared.frontmostApplication,
+           let frontmostID = frontmostApp.bundleIdentifier,
+           frontmostID.caseInsensitiveCompare(rawFrontmost) == .orderedSame,
+           let localizedName = frontmostApp.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !localizedName.isEmpty {
+            return (rawFrontmost, localizedName)
+        }
+        return (rawFrontmost, AppIdentityResolver.live.resolve(rawFrontmost).displayName)
+    }
+
+    func refreshProactiveCompletionFrontmostMenuItem() {
+        assertMainThread()
+        guard let menuItem = proactiveCompletionFrontmostMenuItem else { return }
+
+        guard let target = resolveProactiveCompletionTargetApp() else {
+            menuItem.isEnabled = false
+            menuItem.title = loc.s("menu.proactive.front")
+            menuItem.image = DevTypeTheme.menuIcon("sparkles")
+            return
+        }
+
+        menuItem.isEnabled = true
+        let allowlist = AIPreferences.proactiveCompletionAllowlist
+        let blocklist = AIPreferences.proactiveCompletionBlocklist
+        let isInAllowlist = allowlist.contains { $0.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+        let isInBlocklist = blocklist.contains { $0.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+
+        let isAllowedForApp = allowlist.isEmpty ? !isInBlocklist : (isInAllowlist && !isInBlocklist)
+        if isAllowedForApp {
+            menuItem.title = loc.s("menu.proactive.disable.front.named", target.displayName)
+            menuItem.image = DevTypeTheme.menuIcon("xmark.circle")
+        } else {
+            menuItem.title = loc.s("menu.proactive.enable.front.named", target.displayName)
+            menuItem.image = DevTypeTheme.menuIcon(allowlist.isEmpty ? "sparkles" : "checkmark.circle")
+        }
+    }
+
+    @objc func toggleProactiveCompletionFrontmostApp(_ sender: Any?) {
+        guard let target = resolveProactiveCompletionTargetApp() else {
+            refreshProactiveCompletionFrontmostMenuItem()
+            return
+        }
+
+        let allowlist = AIPreferences.proactiveCompletionAllowlist
+        let blocklist = AIPreferences.proactiveCompletionBlocklist
+        let didDisable: Bool
+
+        if allowlist.isEmpty {
+            let isBlocked = blocklist.contains { $0.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+            if isBlocked {
+                AIPreferences.removeProactiveCompletionBlocklistApps([target.bundleID])
+                didDisable = false
+            } else {
+                AIPreferences.addProactiveCompletionBlocklistApp(target.bundleID)
+                didDisable = true
+            }
+        } else {
+            let isInAllowlist = allowlist.contains { $0.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+            let isInBlocklist = blocklist.contains { $0.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+            let isCurrentlyAllowed = isInAllowlist && !isInBlocklist
+            // Clear any conflicting blocklist entry so allowlist membership is the single source of truth.
+            AIPreferences.removeProactiveCompletionBlocklistApps([target.bundleID])
+            if isCurrentlyAllowed {
+                AIPreferences.removeProactiveCompletionAllowlistApps([target.bundleID])
+                didDisable = true
+            } else {
+                AIPreferences.addProactiveCompletionAllowlistApp(target.bundleID)
+                didDisable = false
+            }
+        }
+
+        if didDisable {
+            cancelActiveProactiveCompletionForDisabledState()
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        updateDynamicMenuItems()
     }
 
     /// §4.8: this used to add one alert button per muted app and decode the
@@ -1452,6 +1576,9 @@ extension AppDelegate: NSMenuItemValidation {
         }
         if menuItem.action == #selector(muteFrontmostApp(_:)) {
             return resolveMuteTargetApp() != nil
+        }
+        if menuItem.action == #selector(toggleProactiveCompletionFrontmostApp(_:)) {
+            return resolveProactiveCompletionTargetApp() != nil
         }
         return true
     }

@@ -501,3 +501,7 @@
 "home.action.openRecovery" = "Open Permission Recovery";
 "home.try.hint.paused" = "Expansion is paused. Resume it to try a trigger here.";
 "home.try.placeholder.paused" = "Resume expansion to try a trigger here…";
+"menu.proactive.toggle" = "Proactive Completions";
+"menu.proactive.front" = "Proactive Completions for Frontmost App";
+"menu.proactive.enable.front.named" = "Enable Proactive Completions in %@";
+"menu.proactive.disable.front.named" = "Disable Proactive Completions in %@";

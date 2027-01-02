@@ -470,3 +470,5 @@
 "onboarding.voice.setUpLater" = "Set Up Voice Later in Preferences…";
 "onboarding.reset.available" = "“%@” is also available.";
 "onboarding.login.approved" = "Approved. DevType opens at login.";
+"onboarding.proactive.title" = "Proactive Typing (Optional)";
+"onboarding.proactive.body" = "Suggests pause-debounced inline completions as you type. Press Tab to accept all, Option+Right for the next word, or Escape to dismiss. Off by default.";
