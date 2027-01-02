@@ -13,7 +13,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     weak var hotkeyManager: HotkeyManager?
     weak var speechOutputCard: NSView?
-    weak var localTTSCard: NSView?
 
     // Dictation Setup card
     let setupEnvironment: VoiceSetupEnvironment
@@ -376,7 +375,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
         self.speechOutputCard = speechOutputCard
-        self.localTTSCard = localTTSCard
         let cards = [
             setupCard,
             modelsCard,

@@ -86,9 +86,11 @@ public enum StarterPackCatalog {
 
     public static func resourceURL(
         for descriptor: StarterPackDescriptor,
-        bundle: Bundle = .module
+        bundle: Bundle? = nil
     ) -> URL? {
-        bundle.url(
+        // `Bundle.module` alone does not find the resources inside the packaged app.
+        let bundle = bundle ?? LocalizationTables.resourceBundle()
+        return bundle.url(
             forResource: descriptor.resourceName,
             withExtension: "json",
             subdirectory: "Packs"
@@ -102,7 +104,7 @@ public enum StarterPackCatalog {
     /// every returned group is stamped with `descriptor.id`.
     public static func loadGroups(
         for descriptor: StarterPackDescriptor,
-        bundle: Bundle = .module
+        bundle: Bundle? = nil
     ) throws -> [SnippetGroup] {
         guard let url = resourceURL(for: descriptor, bundle: bundle) else {
             throw LoadError.missingResource(descriptor.resourceName)
@@ -119,7 +121,7 @@ public enum StarterPackCatalog {
 
     public static func snippetCount(
         for descriptor: StarterPackDescriptor,
-        bundle: Bundle = .module
+        bundle: Bundle? = nil
     ) -> Int {
         guard let groups = try? loadGroups(for: descriptor, bundle: bundle) else {
             return 0
@@ -130,7 +132,7 @@ public enum StarterPackCatalog {
     public static func previewSnippets(
         for descriptor: StarterPackDescriptor,
         limit: Int = 5,
-        bundle: Bundle = .module
+        bundle: Bundle? = nil
     ) -> [SnippetModel] {
         guard limit > 0, let groups = try? loadGroups(for: descriptor, bundle: bundle) else {
             return []

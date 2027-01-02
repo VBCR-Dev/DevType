@@ -615,7 +615,7 @@ extension SnippetStore {
     public func installStarterPack(
         _ descriptor: StarterPackDescriptor,
         mode: ImportMode = .merge,
-        bundle: Bundle = .module
+        bundle: Bundle? = nil
     ) throws -> ImportSummary {
         let groups = try StarterPackCatalog.loadGroups(for: descriptor, bundle: bundle)
         return importGroups(groups, mode: mode)

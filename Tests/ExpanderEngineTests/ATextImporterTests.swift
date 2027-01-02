@@ -748,7 +748,7 @@ final class ATextImporterTests: XCTestCase {
         XCTAssertNil(workGroup.parentID)
         XCTAssertEqual(supportGroup.parentID, workGroup.id)
         XCTAssertEqual(workGroup.triggerPrefix, ";")
-        XCTAssertEqual(workGroup.expansionPolicy.delimiterMode, .keepDelimiter)
+        XCTAssertEqual(workGroup.expansionPolicy?.delimiterMode, .keepDelimiter)
         XCTAssertFalse(archivedGroup.enabled)
 
         let sig = try XCTUnwrap(workGroup.snippets.first { $0.triggerKeyword == "sig" })

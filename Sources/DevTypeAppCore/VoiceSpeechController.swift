@@ -1444,26 +1444,6 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
     }
 
-    /// Maps a speech synthesis failure to the setup destination where the user can resolve it,
-    /// or `nil` when no setting change can recover the failure.
-    static func setupDestination(for failure: SpeechSynthesisFailure) -> VoiceSetupDestination? {
-        switch failure {
-        case .disabled, .noPermittedVoice, .voiceNotPermitted, .localTTSUnavailable:
-            return .voicePreferences
-        case .outputDeviceUnavailable:
-            return .soundSettings
-        case .accessibilityUntrusted:
-            return .systemSettings(.accessibility)
-        case .emptyText, .exceedsByteLimit, .secretRefused, .secureInputActive,
-             .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
-            return nil
-        }
-    }
-
-    static func setupAction(for failure: SpeechSynthesisFailure) -> VoiceHUDActionKind? {
-        setupDestination(for: failure).map { VoiceHUDActionKind.setup($0) }
-    }
-
     private func notifyStateObservers(_ state: SpeechPlaybackState) {
         let observers = lock.withLock { Array(stateObservers.values) }
         guard !observers.isEmpty else { return }

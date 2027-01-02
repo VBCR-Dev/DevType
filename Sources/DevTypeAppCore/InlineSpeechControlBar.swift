@@ -513,7 +513,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
                 PermissionCopy.localized(using: loc).settingsToggleDisplayName(for: kind)
             )
             return (title, axLabel, "gearshape.fill")
-        case .voicePreferences:
+        case .voicePreferences, .voicePreferencesSection:
             let title = loc.s("voice.hud.voicePreferences")
             return (title, title, "slider.horizontal.3")
         case .soundSettings:

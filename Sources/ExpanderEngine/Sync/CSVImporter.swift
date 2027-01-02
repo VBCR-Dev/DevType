@@ -400,6 +400,12 @@ public enum CSVImporter {
                   let schema = detectSchema(firstRow: firstRow) else {
                 continue
             }
+            // Triggers often start with ";". Splitting `;sig,"…` on it leaves every trigger empty,
+            // which would hide a malformed comma file behind a wrong but parseable reading.
+            if delimiter == ";", case .headerlessTextExpander = schema,
+               nonEmptyRows.allSatisfy({ cell($0, at: 0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                continue
+            }
 
             let score = scoreCandidate(
                 delimiter: delimiter,

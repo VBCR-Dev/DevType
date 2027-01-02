@@ -1198,6 +1198,10 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(inspector.macroPreviewText, "---")
         XCTAssertFalse(inspector.startSpeechPlaybackIfEligible())
 
+        // Markdown is read-only in the inspector, so an unsaved draft is only spoken for plain text.
+        let plainSnippet = SnippetModel(title: "Signoff", triggerKeyword: ";so", replacementText: "Saved body")
+        inspector.display(.single(.init(snippet: plainSnippet, groupName: "General", groupID: nil)))
+
         inspector.bodyTextView.string = "%snippet:sig%"
         inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
         XCTAssertFalse(inspector.speechControlBar.isHidden)
@@ -2263,13 +2267,15 @@ final class InlineSpeechPlaybackTests: XCTestCase {
                 XCTAssertNotNil(destination, "Expected setup destination for recoverable failure \(failure)")
             case .notRecoverable:
                 XCTAssertNil(destination, "Expected nil destination for non-recoverable failure \(failure)")
+            case .retryImmediately, .retryAfterDelay, .notApplicable:
+                XCTFail("Unexpected recoverability \(failure.recoverability) for \(failure)")
             }
         }
 
-        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .disabled), .voicePreferences)
-        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .noPermittedVoice), .voicePreferences)
-        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .voiceNotPermitted), .voicePreferences)
-        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .localTTSUnavailable), .voicePreferences)
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .disabled), .voicePreferencesSection(.speechOutput))
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .noPermittedVoice), .voicePreferencesSection(.speechOutput))
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .voiceNotPermitted), .voicePreferencesSection(.speechOutput))
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .localTTSUnavailable), .voicePreferencesSection(.localTTS))
         XCTAssertEqual(VoiceSpeechController.setupDestination(for: .outputDeviceUnavailable), .soundSettings)
         XCTAssertEqual(
             VoiceSpeechController.setupDestination(for: .accessibilityUntrusted),

@@ -122,7 +122,7 @@ public final class VoiceRecoveryService: Sendable {
         self.init(sessionStore: sessionStore, customScanLimits: nil, liveSessions: liveSessions)
     }
 
-    internal init(
+    internal convenience init(
         sessionStore: VoiceSessionStore = VoiceSessionStore.shared,
         scanLimits: ScanLimits,
         liveSessions: VoiceLiveSessionRegistry = .shared

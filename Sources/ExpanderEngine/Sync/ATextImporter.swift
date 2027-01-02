@@ -2464,9 +2464,9 @@ public enum ATextImporter {
     }
 
     private static func discoverSQLiteSchema(in db: OpaquePointer) -> DiscoveredSQLiteSchema? {
-        let masterSQL = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        let tableListSQL = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, masterSQL, -1, &statement, nil) == SQLITE_OK,
+        guard sqlite3_prepare_v2(db, tableListSQL, -1, &statement, nil) == SQLITE_OK,
               let statement else {
             return nil
         }
