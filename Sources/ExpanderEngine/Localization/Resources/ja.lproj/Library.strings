@@ -1105,6 +1105,9 @@
 "mount.menu.readOnlyBadge" = "読み取り専用購読 (%@)";
 "mount.publish.error.alreadyMounted" = "このグループはすでにマウント済みフォルダに含まれています。";
 "mount.publish.error.backupFailed" = "公開前の安全バックアップを作成できませんでした: %@";
+"mount.publish.error.evictedAttachments" = "添付ファイルが iCloud のみに保存されているため、このグループを公開できません（%@）。ダウンロードを開始しました。完了してからもう一度お試しください。";
+"mount.publish.error.missingAttachments" = "参照されている添付ファイルが見つからないため、このグループを公開できません: %@";
+"mount.publish.error.unavailableAttachments" = "一部の添付ファイルが見つからないか iCloud からダウンロード中のため、このグループを公開できません（%@）。ダウンロードの完了と不足ファイルの復元後に、もう一度お試しください。";
 "mount.publish.error.verifyFailed" = "公開されたフォルダをディスク上で検証できませんでした。";
 "mount.publish.error.writeFailed" = "共有フォルダを書き込めませんでした: %@";
 "mount.publish.message" = "「%@」を共有グループライブラリとして書き出してマウントする保存先フォルダを選択してください。";

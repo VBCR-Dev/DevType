@@ -254,9 +254,9 @@ public final class ImageAttachmentStore {
     }
 
     /// Requests non-blocking iCloud materialization for any evicted relative image paths in `paths`.
-    public func prefetchImages(for paths: Set<String>) {
+    public func prefetchImages(for paths: Set<String>, in directory: URL? = nil) {
         for path in paths.sorted() {
-            guard let url = containedURL(forImagePath: path) else { continue }
+            guard let url = containedURL(forImagePath: path, in: directory) else { continue }
             triggerImageMaterializationIfNeeded(at: url, imagePath: path)
         }
     }

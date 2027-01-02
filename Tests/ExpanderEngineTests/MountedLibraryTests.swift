@@ -421,17 +421,451 @@ final class MountedLibraryTests: XCTestCase {
         )
         XCTAssertEqual(resolvedRTFD?.standardizedFileURL, rtfdPkg.resolvingSymlinksInPath().standardizedFileURL)
     }
+
+    func testCrossStoreMoveMountWriteFailurePreservesPrimaryAndDoesNotNotify() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let movingSnippet = SnippetModel(triggerKeyword: ";move", replacementText: "Important")
+        let personalGroup = SnippetGroup(name: "Personal", snippets: [movingSnippet])
+        XCTAssertTrue(primary.saveGroups([personalGroup]).didSave)
+
+        let rwDir = tempRoot.appendingPathComponent("FailingMount", isDirectory: true)
+        let mountGroup = SnippetGroup(
+            name: "Shared",
+            snippets: [SnippetModel(triggerKeyword: ";shared", replacementText: "Initial")]
+        )
+        try writePerGroupDirectory(at: rwDir, groups: [mountGroup])
+        let mountRecord = try coordinator.mount(url: rwDir, displayName: "Shared", accessMode: .readWrite)
+
+        // Mutate the mounted directory externally on disk so the mount store's save fails
+        // deterministically with `.blockedByRemoteChange` without depending on POSIX permissions.
+        try writePerGroupDirectory(
+            at: rwDir,
+            groups: [SnippetGroup(
+                id: mountGroup.id,
+                name: "Shared",
+                snippets: [SnippetModel(triggerKeyword: ";shared", replacementText: "ExternalUpdate")]
+            )]
+        )
+
+        var didFinishRegistering = false
+        var localMutationNotifications = 0
+        var observedMissingPrimarySnippet = false
+        let token = primary.addGroupListener { groups in
+            guard didFinishRegistering else { return }
+            if primary.currentGroupNotificationOrigin == .localMutation {
+                localMutationNotifications += 1
+            }
+            let primarySnippets = groups.filter { !$0.isMounted }.flatMap(\.snippets)
+            if !primarySnippets.contains(where: { $0.id == movingSnippet.id }) {
+                observedMissingPrimarySnippet = true
+            }
+        }
+        didFinishRegistering = true
+        defer { primary.removeListener(token: token) }
+
+        let result = primary.mutateGroups { groups in
+            guard let personalIdx = groups.firstIndex(where: { !$0.isMounted && $0.name == "Personal" }),
+                  let mountIdx = groups.firstIndex(where: { $0.mountID == mountRecord.id }),
+                  let snippetIdx = groups[personalIdx].snippets.firstIndex(where: { $0.id == movingSnippet.id }) else {
+                return false
+            }
+            let snippet = groups[personalIdx].snippets.remove(at: snippetIdx)
+            groups[mountIdx].snippets.append(snippet)
+            return true
+        }
+
+        guard case .refused = result else {
+            XCTFail("Expected .refused when mount write fails during cross-store move, got \(result)")
+            return
+        }
+
+        // Primary library still has the snippet intact, and no primary local-mutation notification fired.
+        let primarySnippets = primary.loadPrimaryGroups().flatMap(\.snippets)
+        XCTAssertTrue(primarySnippets.contains(where: { $0.id == movingSnippet.id }))
+        XCTAssertEqual(localMutationNotifications, 0)
+        XCTAssertFalse(observedMissingPrimarySnippet)
+    }
+
+    func testCrossStoreMoveRollsBackEarlierMountWhenLaterMountOrPrimaryFails() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let personalSnippet = SnippetModel(triggerKeyword: ";me", replacementText: "Personal")
+        let personalGroup = SnippetGroup(name: "Personal", snippets: [personalSnippet])
+        XCTAssertTrue(primary.saveGroups([personalGroup]).didSave)
+
+        let rwDirA = tempRoot.appendingPathComponent("SharedA", isDirectory: true)
+        let groupA = SnippetGroup(
+            name: "Shared A",
+            snippets: [SnippetModel(triggerKeyword: ";a", replacementText: "OriginalA")]
+        )
+        try writePerGroupDirectory(at: rwDirA, groups: [groupA])
+        let recA = try coordinator.mount(url: rwDirA, displayName: "Shared A", accessMode: .readWrite)
+
+        let rwDirB = tempRoot.appendingPathComponent("SharedB", isDirectory: true)
+        let groupB = SnippetGroup(
+            name: "Shared B",
+            snippets: [SnippetModel(triggerKeyword: ";b", replacementText: "OriginalB")]
+        )
+        try writePerGroupDirectory(at: rwDirB, groups: [groupB])
+        let recB = try coordinator.mount(url: rwDirB, displayName: "Shared B", accessMode: .readWrite)
+
+        // Part 1: Cause mount B to fail on save; mount A must roll back to OriginalA and primary stays untouched.
+        try writePerGroupDirectory(
+            at: rwDirB,
+            groups: [SnippetGroup(
+                id: groupB.id,
+                name: "Shared B",
+                snippets: [SnippetModel(triggerKeyword: ";b", replacementText: "RemoteB")]
+            )]
+        )
+
+        let multiMountResult = primary.mutateGroups { groups in
+            guard let pIdx = groups.firstIndex(where: { !$0.isMounted && $0.name == "Personal" }),
+                  let aIdx = groups.firstIndex(where: { $0.mountID == recA.id }),
+                  let bIdx = groups.firstIndex(where: { $0.mountID == recB.id }) else {
+                return false
+            }
+            groups[pIdx].snippets[0].replacementText = "ChangedPrimary"
+            groups[aIdx].snippets[0].replacementText = "ChangedA"
+            groups[bIdx].snippets[0].replacementText = "ChangedB"
+            return true
+        }
+        guard case .refused = multiMountResult else {
+            XCTFail("Expected .refused when second mount save fails, got \(multiMountResult)")
+            return
+        }
+
+        let reloadedA1 = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: rwDirA).document)
+        XCTAssertEqual(reloadedA1.groups.first?.snippets.first?.replacementText, "OriginalA")
+        XCTAssertEqual(primary.loadPrimaryGroups().first?.snippets.first?.replacementText, "Personal")
+
+        // Part 2: Cause primary commit to fail after mount A succeeds; mount A must roll back to OriginalA.
+        try writeSingleJSON(
+            at: primary.fileURL,
+            groups: [SnippetGroup(
+                id: personalGroup.id,
+                name: "Personal",
+                snippets: [SnippetModel(id: personalSnippet.id, title: ";me", triggerKeyword: ";me", replacementText: "RemotePrimary")]
+            )]
+        )
+
+        let primaryFailResult = primary.mutateGroups { groups in
+            guard let pIdx = groups.firstIndex(where: { !$0.isMounted && $0.name == "Personal" }),
+                  let aIdx = groups.firstIndex(where: { $0.mountID == recA.id }) else {
+                return false
+            }
+            let moved = groups[pIdx].snippets.remove(at: 0)
+            groups[aIdx].snippets.append(moved)
+            return true
+        }
+        guard case .refused = primaryFailResult else {
+            XCTFail("Expected .refused when primary commit fails, got \(primaryFailResult)")
+            return
+        }
+
+        let reloadedA2 = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: rwDirA).document)
+        XCTAssertEqual(reloadedA2.groups.first?.snippets.map(\.triggerKeyword), [";a"])
+        XCTAssertEqual(reloadedA2.groups.first?.snippets.first?.replacementText, "OriginalA")
+        XCTAssertEqual(primary.loadPrimaryGroups().first?.snippets.map(\.triggerKeyword), [";me"])
+    }
+
+    func testPublishGroupMountFailurePreservesPrimaryGroup() throws {
+        let (primary, coordinator, registryURL) = try makePrimaryAndCoordinator()
+
+        let publishGroup = SnippetGroup(
+            name: "Design",
+            snippets: [SnippetModel(triggerKeyword: ";des", replacementText: "Shared Design")]
+        )
+        XCTAssertTrue(primary.saveGroups([publishGroup]).didSave)
+
+        // Replace the registry file path with a non-empty directory so `registry.add` throws
+        // during `coordinator.mount(...)`.
+        try FileManager.default.createDirectory(at: registryURL, withIntermediateDirectories: true)
+        try Data("blocker".utf8).write(to: registryURL.appendingPathComponent("blocker.txt"))
+
+        let destDir = tempRoot.appendingPathComponent("PublishedDesign", isDirectory: true)
+        let result = coordinator.publishGroup(
+            publishGroup,
+            toDirectory: destDir,
+            primaryStore: primary,
+            removeFromPrimary: true
+        )
+
+        XCTAssertFalse(result.success)
+        XCTAssertNil(result.record)
+        XCTAssertNotNil(result.message)
+
+        let remainingPrimary = primary.loadPrimaryGroups().filter { $0.id != SnippetDocument.secretGroupID }
+        XCTAssertEqual(remainingPrimary.map(\.id), [publishGroup.id])
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+    }
+
+    func testPublishGroupPrimaryRemovalFailureRollsBackMount() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let publishGroup = SnippetGroup(
+            name: "Ops",
+            snippets: [SnippetModel(triggerKeyword: ";ops", replacementText: "Runbook")]
+        )
+        XCTAssertTrue(primary.saveGroups([publishGroup]).didSave)
+
+        // Externally modify `primary.fileURL` so `mutatePrimaryGroupsOnly` returns
+        // `.refused(.blockedByRemoteChange)` after mounting succeeds.
+        try writeSingleJSON(
+            at: primary.fileURL,
+            groups: [SnippetGroup(
+                id: publishGroup.id,
+                name: "Ops",
+                snippets: [SnippetModel(triggerKeyword: ";ops", replacementText: "ExternalEdit")]
+            )]
+        )
+
+        let destDir = tempRoot.appendingPathComponent("PublishedOps", isDirectory: true)
+        let result = coordinator.publishGroup(
+            publishGroup,
+            toDirectory: destDir,
+            primaryStore: primary,
+            removeFromPrimary: true
+        )
+
+        XCTAssertFalse(result.success)
+        XCTAssertNil(result.record)
+        XCTAssertNotNil(result.message)
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+
+        let remainingPrimary = primary.loadPrimaryGroups().filter { $0.id != SnippetDocument.secretGroupID }
+        XCTAssertEqual(remainingPrimary.map(\.id), [publishGroup.id])
+    }
+
+    func testPublishGroupDefersNotificationsUntilPrimaryRemovalCompletes() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let keepGroup = SnippetGroup(
+            name: "Keep",
+            snippets: [SnippetModel(triggerKeyword: ";keep", replacementText: "Stay")]
+        )
+        let publishGroup = SnippetGroup(
+            name: "Frontend",
+            snippets: [SnippetModel(triggerKeyword: ";fe", replacementText: "UI")]
+        )
+        XCTAssertTrue(primary.saveGroups([keepGroup, publishGroup]).didSave)
+
+        var didFinishRegistering = false
+        var observedDuplicateGroupID = false
+        let primaryToken = primary.addGroupListener { groups in
+            guard didFinishRegistering else { return }
+            let ids = groups.map(\.id)
+            if Set(ids).count != ids.count {
+                observedDuplicateGroupID = true
+            }
+        }
+        didFinishRegistering = true
+        defer { primary.removeListener(token: primaryToken) }
+
+        let coordToken = coordinator.addChangeListener {
+            let ids = primary.loadGroups().map(\.id)
+            if Set(ids).count != ids.count {
+                observedDuplicateGroupID = true
+            }
+        }
+        defer { coordinator.removeChangeListener(token: coordToken) }
+
+        let destDir = tempRoot.appendingPathComponent("PublishedFrontend", isDirectory: true)
+        let result = coordinator.publishGroup(
+            publishGroup,
+            toDirectory: destDir,
+            primaryStore: primary,
+            removeFromPrimary: true
+        )
+
+        XCTAssertTrue(result.success)
+        XCTAssertFalse(observedDuplicateGroupID)
+    }
+
+    func testPublishGroupFailsClosedOnMissingImageAttachment() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let primaryImagesDir = primary.fileURL.deletingLastPathComponent().appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: primaryImagesDir, withIntermediateDirectories: true)
+        let primaryImageStore = ImageAttachmentStore(directory: primaryImagesDir)
+
+        let publishGroup = SnippetGroup(
+            name: "MissingAssets",
+            snippets: [SnippetModel(triggerKeyword: ";img", replacementText: "", imagePath: "missing.png")]
+        )
+        XCTAssertTrue(primary.saveGroups([publishGroup]).didSave)
+
+        let destDir = tempRoot.appendingPathComponent("PublishedMissingImage", isDirectory: true)
+        let result = coordinator.publishGroup(
+            publishGroup,
+            toDirectory: destDir,
+            primaryStore: primary,
+            removeFromPrimary: true,
+            imageStore: primaryImageStore
+        )
+
+        XCTAssertFalse(result.success)
+        XCTAssertNil(result.record)
+        XCTAssertTrue(result.message?.contains("missing.png") == true)
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+
+        let remainingPrimary = primary.loadPrimaryGroups().filter { $0.id != SnippetDocument.secretGroupID }
+        XCTAssertEqual(remainingPrimary.map(\.id), [publishGroup.id])
+    }
+
+    func testPublishGroupFailsClosedAndPrefetchesEvictedImageAttachment() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let primaryImagesDir = primary.fileURL.deletingLastPathComponent().appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: primaryImagesDir, withIntermediateDirectories: true)
+        let primaryImageStore = ImageAttachmentStore(directory: primaryImagesDir)
+
+        // Create a valid local image alongside an evicted `.icloud` placeholder to verify no partial files remain.
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: primaryImagesDir.appendingPathComponent("present.png"))
+        let evictedPlaceholder = primaryImagesDir.appendingPathComponent(".cloud-logo.png.icloud")
+        try Data("icloud-placeholder".utf8).write(to: evictedPlaceholder)
+
+        let originalDownload = ImageAttachmentStore.startUbiquitousDownload
+        let originalTimeout = ImageAttachmentStore.ubiquitousDownloadTimeout
+        var requestedDownloads: [URL] = []
+        ImageAttachmentStore.ubiquitousDownloadTimeout = 0
+        ImageAttachmentStore.startUbiquitousDownload = { url in
+            requestedDownloads.append(url)
+        }
+        defer {
+            ImageAttachmentStore.startUbiquitousDownload = originalDownload
+            ImageAttachmentStore.ubiquitousDownloadTimeout = originalTimeout
+        }
+
+        let publishGroup = SnippetGroup(
+            name: "CloudImages",
+            snippets: [
+                SnippetModel(triggerKeyword: ";ok", replacementText: "", imagePath: "present.png"),
+                SnippetModel(triggerKeyword: ";evicted", replacementText: "", imagePath: "cloud-logo.png")
+            ]
+        )
+        XCTAssertTrue(primary.saveGroups([publishGroup]).didSave)
+
+        let destDir = tempRoot.appendingPathComponent("PublishedEvictedImage", isDirectory: true)
+        let result = coordinator.publishGroup(
+            publishGroup,
+            toDirectory: destDir,
+            primaryStore: primary,
+            removeFromPrimary: true,
+            imageStore: primaryImageStore
+        )
+
+        XCTAssertFalse(result.success)
+        XCTAssertNil(result.record)
+        XCTAssertTrue(result.message?.contains("cloud-logo.png") == true)
+        XCTAssertTrue(requestedDownloads.contains(where: { $0.lastPathComponent == "cloud-logo.png" }))
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+
+        let remainingPrimary = primary.loadPrimaryGroups().filter { $0.id != SnippetDocument.secretGroupID }
+        XCTAssertEqual(remainingPrimary.map(\.id), [publishGroup.id])
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: LibraryLocation.directory(destDir)
+                    .effectiveImagesDirectory
+                    .appendingPathComponent("present.png")
+                    .path
+            )
+        )
+    }
+
+    func testPublishGroupFailsClosedAndPrefetchesEvictedRTFDPackageAndMember() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let primaryRichTextDir = primary.fileURL.deletingLastPathComponent().appendingPathComponent("RichText", isDirectory: true)
+        try FileManager.default.createDirectory(at: primaryRichTextDir, withIntermediateDirectories: true)
+        let primaryRichTextStore = RichTextDocumentStore(directory: primaryRichTextDir)
+
+        // Case 1: Package-level evicted `.rtfd` placeholder.
+        let evictedPackagePlaceholder = primaryRichTextDir.appendingPathComponent(".cloud-note.rtfd.icloud")
+        try Data("icloud-placeholder".utf8).write(to: evictedPackagePlaceholder)
+
+        // Case 2: Materialized `.rtfd` package directory containing an evicted member placeholder.
+        let memberEvictedPkg = primaryRichTextDir.appendingPathComponent("member-evicted.rtfd", isDirectory: true)
+        try FileManager.default.createDirectory(at: memberEvictedPkg, withIntermediateDirectories: true)
+        try Data("icloud-placeholder".utf8).write(to: memberEvictedPkg.appendingPathComponent(".TXT.rtf.icloud"))
+
+        let originalDownload = RichTextDocumentStore.startUbiquitousDownload
+        let originalTimeout = RichTextDocumentStore.ubiquitousDownloadTimeout
+        var requestedDownloads: [URL] = []
+        RichTextDocumentStore.ubiquitousDownloadTimeout = 0
+        RichTextDocumentStore.startUbiquitousDownload = { url in
+            requestedDownloads.append(url)
+        }
+        defer {
+            RichTextDocumentStore.startUbiquitousDownload = originalDownload
+            RichTextDocumentStore.ubiquitousDownloadTimeout = originalTimeout
+        }
+
+        let packageGroup = SnippetGroup(
+            name: "CloudRTFDPackage",
+            snippets: [SnippetModel(triggerKeyword: ";pkg", replacementText: "Fallback", rtfdPath: "cloud-note.rtfd")]
+        )
+        let memberGroup = SnippetGroup(
+            name: "CloudRTFDMember",
+            snippets: [SnippetModel(triggerKeyword: ";mem", replacementText: "Fallback", rtfdPath: "member-evicted.rtfd")]
+        )
+        XCTAssertTrue(primary.saveGroups([packageGroup, memberGroup]).didSave)
+
+        let destPkgDir = tempRoot.appendingPathComponent("PublishedEvictedRTFD", isDirectory: true)
+        let pkgResult = coordinator.publishGroup(
+            packageGroup,
+            toDirectory: destPkgDir,
+            primaryStore: primary,
+            removeFromPrimary: true,
+            richTextStore: primaryRichTextStore
+        )
+        XCTAssertFalse(pkgResult.success)
+        XCTAssertNil(pkgResult.record)
+        XCTAssertTrue(pkgResult.message?.contains("cloud-note.rtfd") == true)
+        XCTAssertTrue(requestedDownloads.contains(where: { $0.lastPathComponent == "cloud-note.rtfd" }))
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+
+        requestedDownloads.removeAll()
+        let destMemberDir = tempRoot.appendingPathComponent("PublishedEvictedRTFDMember", isDirectory: true)
+        let memberResult = coordinator.publishGroup(
+            memberGroup,
+            toDirectory: destMemberDir,
+            primaryStore: primary,
+            removeFromPrimary: true,
+            richTextStore: primaryRichTextStore
+        )
+        XCTAssertFalse(memberResult.success)
+        XCTAssertNil(memberResult.record)
+        XCTAssertTrue(memberResult.message?.contains("member-evicted.rtfd") == true)
+        XCTAssertTrue(requestedDownloads.contains(where: { $0.lastPathComponent == "TXT.rtf" }))
+        XCTAssertTrue(coordinator.mountStates().isEmpty)
+
+        let remainingPrimaryIDs = Set(
+            primary.loadPrimaryGroups()
+                .filter { $0.id != SnippetDocument.secretGroupID }
+                .map(\.id)
+        )
+        XCTAssertEqual(remainingPrimaryIDs, [packageGroup.id, memberGroup.id])
+    }
 }
 
 private extension SnippetModel {
     /// Test-local convenience: the tests identify snippets by trigger, so the required `title`
     /// mirrors it.
-    init(triggerKeyword: String, replacementText: String, imagePath: String = "", isSecret: Bool = false) {
+    init(
+        triggerKeyword: String,
+        replacementText: String,
+        imagePath: String = "",
+        rtfdPath: String = "",
+        isSecret: Bool = false
+    ) {
         self.init(
             title: triggerKeyword,
             triggerKeyword: triggerKeyword,
             replacementText: replacementText,
             imagePath: imagePath,
+            rtfdPath: rtfdPath,
             isSecret: isSecret
         )
     }

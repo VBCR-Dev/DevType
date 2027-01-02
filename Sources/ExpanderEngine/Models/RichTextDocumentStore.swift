@@ -443,7 +443,7 @@ public final class RichTextDocumentStore {
         return evicted
     }
 
-    private static func evictedMemberURLs(inPackageAt packageURL: URL) -> [URL] {
+    internal static func evictedMemberURLs(inPackageAt packageURL: URL) -> [URL] {
         let fm = FileManager.default
         guard let children = try? fm.contentsOfDirectory(atPath: packageURL.path) else {
             return []
@@ -472,9 +472,9 @@ public final class RichTextDocumentStore {
         prefetchPackages(for: referenced)
     }
 
-    public func prefetchPackages(for paths: Set<String>) {
+    public func prefetchPackages(for paths: Set<String>, in directory: URL? = nil) {
         for path in paths.sorted() {
-            guard let url = containedURL(forRTFDPath: path) else { continue }
+            guard let url = containedURL(forRTFDPath: path, in: directory) else { continue }
             triggerPackageMaterializationIfNeeded(at: url, rtfdPath: path)
         }
     }

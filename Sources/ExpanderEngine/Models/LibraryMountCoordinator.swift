@@ -199,6 +199,21 @@ public final class LibraryMountCoordinator {
         displayName: String? = nil,
         accessMode: MountedLibraryAccessMode = .readOnly
     ) throws -> MountedLibraryRecord {
+        try mount(
+            url: url,
+            displayName: displayName,
+            accessMode: accessMode,
+            notifyListeners: true
+        )
+    }
+
+    @discardableResult
+    private func mount(
+        url: URL,
+        displayName: String?,
+        accessMode: MountedLibraryAccessMode,
+        notifyListeners: Bool
+    ) throws -> MountedLibraryRecord {
         let record = MountedLibraryRecord(
             url: url,
             displayName: displayName,
@@ -212,12 +227,14 @@ public final class LibraryMountCoordinator {
             instances[stored.id] = instance
             orderedIDs.append(stored.id)
             lock.unlock()
-            notifyChangeListeners()
+            if notifyListeners {
+                notifyChangeListeners()
+            }
         } else if stored.accessMode != accessMode || !stored.isEnabled {
             var updated = stored
             updated.accessMode = accessMode
             updated.isEnabled = true
-            try setRecord(updated)
+            try setRecord(updated, notifyListeners: notifyListeners)
             return updated
         }
         return stored
@@ -259,7 +276,7 @@ public final class LibraryMountCoordinator {
         try setRecord(record)
     }
 
-    private func setRecord(_ updated: MountedLibraryRecord) throws {
+    private func setRecord(_ updated: MountedLibraryRecord, notifyListeners: Bool = true) throws {
         try registry.update(updated)
         lock.lock()
         let existing = instances[updated.id]
@@ -273,7 +290,9 @@ public final class LibraryMountCoordinator {
             orderedIDs.append(updated.id)
         }
         lock.unlock()
-        notifyChangeListeners()
+        if notifyListeners {
+            notifyChangeListeners()
+        }
     }
 
     /// Forces a disk reload for one mount (re-attaching its store if an offline folder returned).
@@ -460,9 +479,19 @@ public final class LibraryMountCoordinator {
         }
 
         // 3. Stage referenced image and rich-text attachments into the destination folder.
+        let fm = FileManager.default
+        let directoryExistedBefore = fm.fileExists(atPath: directory.path)
+        let cleanupEmptyDirectoryIfCreated: () -> Void = {
+            guard !directoryExistedBefore,
+                  let remaining = try? fm.contentsOfDirectory(atPath: directory.path),
+                  remaining.isEmpty else {
+                return
+            }
+            try? fm.removeItem(at: directory)
+        }
+
         let targetLocation = LibraryLocation.directory(directory)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try copyReferencedAttachments(
                 for: sanitizedGroup,
                 from: primaryStore.activeLibraryLocation,
@@ -470,7 +499,18 @@ public final class LibraryMountCoordinator {
                 imageStore: imageStore,
                 richTextStore: richTextStore
             )
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch let attachmentError as PublishAttachmentError {
+            cleanupEmptyDirectoryIfCreated()
+            return MountPublishResult(
+                success: false,
+                record: nil,
+                backupURL: backupURL,
+                omittedSecretCount: omittedSecretCount,
+                message: attachmentError.localizedMessage
+            )
         } catch {
+            cleanupEmptyDirectoryIfCreated()
             return MountPublishResult(
                 success: false,
                 record: nil,
@@ -503,7 +543,28 @@ public final class LibraryMountCoordinator {
             )
         }
 
-        // 5. Remove the published group from primaryStore (before mounting so no duplicate UUIDs appear).
+        // 5. Register and mount the published directory before touching `primaryStore`, deferring
+        //    coordinator change notifications until primary removal completes so listeners never
+        //    observe duplicate group UUIDs.
+        let record: MountedLibraryRecord
+        do {
+            record = try mount(
+                url: directory,
+                displayName: sanitizedGroup.name,
+                accessMode: .readWrite,
+                notifyListeners: false
+            )
+        } catch {
+            return MountPublishResult(
+                success: false,
+                record: nil,
+                backupURL: backupURL,
+                omittedSecretCount: omittedSecretCount,
+                message: error.localizedDescription
+            )
+        }
+
+        // 6. Remove the published group from primaryStore; roll back the new mount if removal is refused.
         if removeFromPrimary {
             let groupID = group.id
             let mutationResult = primaryStore.mutatePrimaryGroupsOnly { groups in
@@ -516,6 +577,13 @@ public final class LibraryMountCoordinator {
                 return true
             }
             if case .refused(let outcome) = mutationResult {
+                do {
+                    try unmount(id: record.id)
+                } catch {
+                    DevTypeLog.store.error(
+                        "[Mount] Rollback unmount failed after refused primary removal \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    )
+                }
                 return MountPublishResult(
                     success: false,
                     record: nil,
@@ -526,24 +594,40 @@ public final class LibraryMountCoordinator {
             }
         }
 
-        // 6. Mount the newly published shared folder in Read-Write mode.
-        do {
-            let record = try mount(url: directory, displayName: sanitizedGroup.name, accessMode: .readWrite)
-            return MountPublishResult(
-                success: true,
-                record: record,
-                backupURL: backupURL,
-                omittedSecretCount: omittedSecretCount,
-                message: nil
-            )
-        } catch {
-            return MountPublishResult(
-                success: false,
-                record: nil,
-                backupURL: backupURL,
-                omittedSecretCount: omittedSecretCount,
-                message: error.localizedDescription
-            )
+        notifyChangeListeners()
+        return MountPublishResult(
+            success: true,
+            record: record,
+            backupURL: backupURL,
+            omittedSecretCount: omittedSecretCount,
+            message: nil
+        )
+    }
+
+    private enum PublishAttachmentError: Error {
+        case evicted([String])
+        case missing([String])
+        case unavailable(evicted: [String], missing: [String])
+
+        var localizedMessage: String {
+            switch self {
+            case .evicted(let names):
+                return LocalizationManager.shared.s(
+                    "mount.publish.error.evictedAttachments",
+                    names.joined(separator: ", ")
+                )
+            case .missing(let names):
+                return LocalizationManager.shared.s(
+                    "mount.publish.error.missingAttachments",
+                    names.joined(separator: ", ")
+                )
+            case .unavailable(let evicted, let missing):
+                let allNames = (evicted + missing).joined(separator: ", ")
+                return LocalizationManager.shared.s(
+                    "mount.publish.error.unavailableAttachments",
+                    allNames
+                )
+            }
         }
     }
 
@@ -560,33 +644,118 @@ public final class LibraryMountCoordinator {
         let sourceRichTextDir = sourceLocation.effectiveRichTextDirectory
         let targetRichTextDir = targetLocation.effectiveRichTextDirectory
 
-        let imagePaths = Set(group.snippets.map(\.imagePath).filter { !$0.isEmpty })
-        if !imagePaths.isEmpty {
-            try fm.createDirectory(at: targetImagesDir, withIntermediateDirectories: true)
-            for path in imagePaths {
-                guard let sourceURL = imageStore.resolvedURL(forImagePath: path, in: sourceImagesDir) else {
-                    continue
-                }
-                let destinationURL = targetImagesDir.appendingPathComponent(sourceURL.lastPathComponent)
-                if !fm.fileExists(atPath: destinationURL.path) {
-                    try fm.copyItem(at: sourceURL, to: destinationURL)
-                }
+        var evictedImagePaths: Set<String> = []
+        var evictedRTFDPaths: Set<String> = []
+        var evictedNames: [String] = []
+        var missingNames: [String] = []
+        var imagesToCopy: [(source: URL, destination: URL)] = []
+        var packagesToCopy: [(source: URL, destination: URL)] = []
+
+        let imagePaths = Set(group.snippets.map(\.imagePath).filter { !$0.isEmpty }).sorted()
+        for path in imagePaths {
+            guard let sourceURL = imageStore.resolvedURL(forImagePath: path, in: sourceImagesDir) else {
+                missingNames.append(path)
+                continue
+            }
+            let placeholder = ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceURL)
+            if fm.fileExists(atPath: placeholder.path) {
+                evictedImagePaths.insert(path)
+                evictedNames.append(path)
+                continue
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir), !isDir.boolValue else {
+                missingNames.append(path)
+                continue
+            }
+            let destinationURL = targetImagesDir.appendingPathComponent(sourceURL.lastPathComponent)
+            imagesToCopy.append((source: sourceURL, destination: destinationURL))
+        }
+
+        let rtfdPaths = Set(group.snippets.map(\.rtfdPath).filter { !$0.isEmpty }).sorted()
+        for path in rtfdPaths {
+            guard let sourceURL = richTextStore.resolvedPackageURL(forRTFDPath: path, in: sourceRichTextDir) else {
+                missingNames.append(path)
+                continue
+            }
+            let packagePlaceholder = ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceURL)
+            if fm.fileExists(atPath: packagePlaceholder.path) {
+                evictedRTFDPaths.insert(path)
+                evictedNames.append(path)
+                continue
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir), isDir.boolValue else {
+                missingNames.append(path)
+                continue
+            }
+            if !RichTextDocumentStore.evictedMemberURLs(inPackageAt: sourceURL).isEmpty {
+                evictedRTFDPaths.insert(path)
+                evictedNames.append(path)
+                continue
+            }
+            let destinationURL = targetRichTextDir.appendingPathComponent(sourceURL.lastPathComponent)
+            packagesToCopy.append((source: sourceURL, destination: destinationURL))
+        }
+
+        if !evictedImagePaths.isEmpty {
+            imageStore.prefetchImages(for: evictedImagePaths, in: sourceImagesDir)
+        }
+        if !evictedRTFDPaths.isEmpty {
+            richTextStore.prefetchPackages(for: evictedRTFDPaths, in: sourceRichTextDir)
+        }
+
+        if !evictedNames.isEmpty && !missingNames.isEmpty {
+            throw PublishAttachmentError.unavailable(evicted: evictedNames, missing: missingNames)
+        } else if !evictedNames.isEmpty {
+            throw PublishAttachmentError.evicted(evictedNames)
+        } else if !missingNames.isEmpty {
+            throw PublishAttachmentError.missing(missingNames)
+        }
+
+        let targetImagesExistedBefore = fm.fileExists(atPath: targetImagesDir.path)
+        let targetRichTextExistedBefore = fm.fileExists(atPath: targetRichTextDir.path)
+        var copiedURLs: [URL] = []
+
+        let cleanupPartialCopies: () -> Void = {
+            for url in copiedURLs.reversed() {
+                try? fm.removeItem(at: url)
+            }
+            if !targetImagesExistedBefore,
+               let remaining = try? fm.contentsOfDirectory(atPath: targetImagesDir.path),
+               remaining.isEmpty {
+                try? fm.removeItem(at: targetImagesDir)
+            }
+            if !targetRichTextExistedBefore,
+               let remaining = try? fm.contentsOfDirectory(atPath: targetRichTextDir.path),
+               remaining.isEmpty {
+                try? fm.removeItem(at: targetRichTextDir)
             }
         }
 
-        let rtfdPaths = Set(group.snippets.map(\.rtfdPath).filter { !$0.isEmpty })
-        if !rtfdPaths.isEmpty {
-            try fm.createDirectory(at: targetRichTextDir, withIntermediateDirectories: true)
-            for path in rtfdPaths {
-                guard let sourceURL = richTextStore.resolvedPackageURL(forRTFDPath: path, in: sourceRichTextDir),
-                      fm.fileExists(atPath: sourceURL.path) else {
-                    continue
-                }
-                let destinationURL = targetRichTextDir.appendingPathComponent(sourceURL.lastPathComponent)
-                if !fm.fileExists(atPath: destinationURL.path) {
-                    try fm.copyItem(at: sourceURL, to: destinationURL)
+        do {
+            if !imagesToCopy.isEmpty {
+                try fm.createDirectory(at: targetImagesDir, withIntermediateDirectories: true)
+                for item in imagesToCopy {
+                    if !fm.fileExists(atPath: item.destination.path) {
+                        try fm.copyItem(at: item.source, to: item.destination)
+                        copiedURLs.append(item.destination)
+                    }
                 }
             }
+
+            if !packagesToCopy.isEmpty {
+                try fm.createDirectory(at: targetRichTextDir, withIntermediateDirectories: true)
+                for item in packagesToCopy {
+                    if !fm.fileExists(atPath: item.destination.path) {
+                        try fm.copyItem(at: item.source, to: item.destination)
+                        copiedURLs.append(item.destination)
+                    }
+                }
+            }
+        } catch {
+            cleanupPartialCopies()
+            throw error
         }
     }
 

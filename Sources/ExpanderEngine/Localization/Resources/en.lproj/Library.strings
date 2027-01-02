@@ -1149,6 +1149,9 @@
 "mount.menu.readOnlyBadge" = "Read-Only Subscribed (%@)";
 "mount.publish.error.alreadyMounted" = "This group already belongs to a mounted folder.";
 "mount.publish.error.backupFailed" = "Could not create a safety backup before publishing: %@";
+"mount.publish.error.evictedAttachments" = "Cannot publish this group while attachments are still stored only in iCloud (%@). DevType started downloading them—wait for the download to finish and try again.";
+"mount.publish.error.missingAttachments" = "Cannot publish this group because one or more referenced attachments are missing: %@";
+"mount.publish.error.unavailableAttachments" = "Cannot publish this group because some attachments are missing or still downloading from iCloud (%@). Wait for iCloud downloads to finish and restore any missing files, then try again.";
 "mount.publish.error.verifyFailed" = "The published folder could not be verified on disk.";
 "mount.publish.error.writeFailed" = "Could not write the shared folder: %@";
 "mount.publish.message" = "Choose a destination folder to export \"%@\" as a shared per-group library and mount it.";
