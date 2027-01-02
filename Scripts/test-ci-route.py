@@ -101,7 +101,7 @@ class RoutePolicyTests(unittest.TestCase):
                 if "*" not in pattern:
                     self.assertTrue((ROOT / pattern).is_file(), pattern)
                 elif not pattern.startswith("*"):
-                    self.assertTrue(any(ROOT.glob(pattern + "*")), pattern)
+                    self.assertTrue(any(ROOT.glob(pattern)), pattern)
 
 
 class RouteCommandTests(unittest.TestCase):
@@ -165,7 +165,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.trigger, body = text.split("\njobs:\n", 1)
         parts = re.split(r"^  ([\w-]+):\n", body, flags=re.M)[1:]
         self.jobs = {
-            name: job.split("\n    steps:\n", 1)[0] for name, job in zip(parts[::2], parts[1::2], strict=True)
+            name: job.split("\n    steps:\n", 1)[0] for name, job in zip(parts[::2], parts[1::2])
         }
 
     def test_every_required_check_still_has_a_job_with_a_literal_name(self):
