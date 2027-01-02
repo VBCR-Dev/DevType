@@ -31,6 +31,7 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
     private let speechController: VoiceSpeechController
     let speechControlBar: InlineSpeechControlBar
     let speechSession: InlineSpeechSessionController
+    var onKeyLoopNeedsUpdate: (() -> Void)?
     private var bodyTopToDividerConstraint: NSLayoutConstraint?
     private var bodyTopToSpeechBarConstraint: NSLayoutConstraint?
     private var currentSnippet: SnippetModel?
@@ -84,6 +85,10 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         }
         speechSession.onVisibilityChanged = { [weak self] barVisible in
             self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
+            self?.onKeyLoopNeedsUpdate?()
+        }
+        speechSession.onPresentationChanged = { [weak self] in
+            self?.onKeyLoopNeedsUpdate?()
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         ThemeEngine.shared.register(self)

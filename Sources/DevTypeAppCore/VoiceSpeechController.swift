@@ -1131,6 +1131,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, change, steadyState, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             handle.transition(to: .speaking)
             handle.updateProgress(progress)
             if let stateChange {
@@ -1183,6 +1184,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
@@ -1225,6 +1227,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, !wasPaused, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             handle.transition(to: .paused)
             handle.updateProgress(progress)
             if didPause {
@@ -1271,6 +1274,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
@@ -1438,6 +1442,26 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 hudProvider()?.updateState(.error(message: message, action: action))
             }
         }
+    }
+
+    /// Maps a speech synthesis failure to the setup destination where the user can resolve it,
+    /// or `nil` when no setting change can recover the failure.
+    static func setupDestination(for failure: SpeechSynthesisFailure) -> VoiceSetupDestination? {
+        switch failure {
+        case .disabled, .noPermittedVoice, .voiceNotPermitted, .localTTSUnavailable:
+            return .voicePreferences
+        case .outputDeviceUnavailable:
+            return .soundSettings
+        case .accessibilityUntrusted:
+            return .systemSettings(.accessibility)
+        case .emptyText, .exceedsByteLimit, .secretRefused, .secureInputActive,
+             .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
+            return nil
+        }
+    }
+
+    static func setupAction(for failure: SpeechSynthesisFailure) -> VoiceHUDActionKind? {
+        setupDestination(for: failure).map { VoiceHUDActionKind.setup($0) }
     }
 
     private func notifyStateObservers(_ state: SpeechPlaybackState) {
