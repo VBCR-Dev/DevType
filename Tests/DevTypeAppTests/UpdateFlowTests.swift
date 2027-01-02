@@ -288,4 +288,204 @@ final class UpdateFlowTests: XCTestCase {
         center.post(name: NSWorkspace.didWakeNotification, object: nil)
         XCTAssertEqual(triggerCount, 1)
     }
+
+    func testRollbackToPreviousVersionReturnsEarlyWhenUpdateInstallIsRunning() throws {
+        let center = AsyncOperationCenter()
+        let activeID = try XCTUnwrap(center.begin(
+            kind: .updateInstall,
+            title: "Installing update",
+            detail: nil,
+            progress: .indeterminate,
+            showsInFloatingHUD: true,
+            blocksPreferencesLocalization: false,
+            singleFlight: true,
+            onCancel: nil
+        ))
+        defer { center.finish(id: activeID, outcome: .completed) }
+
+        var presentedAlerts: [String] = []
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, _ in
+            presentedAlerts.append(title)
+        }
+
+        let backup = PreviousBackupInfo(
+            backupURL: URL(fileURLWithPath: "/tmp/DevType.app", isDirectory: true),
+            version: "1.6.0",
+            buildNumber: "100"
+        )
+        let targetApp = URL(fileURLWithPath: "/tmp/Target/DevType.app", isDirectory: true)
+
+        UpdateFlow.rollbackToPreviousVersion(
+            backup: backup,
+            window: nil,
+            operationCenter: center,
+            installer: UpdateInstaller(runningAppURL: nil),
+            targetAppURL: targetApp
+        )
+
+        XCTAssertTrue(presentedAlerts.isEmpty, "active .updateInstall must suppress rollback confirmation")
+        XCTAssertTrue(center.isRunning(.updateInstall))
+        XCTAssertEqual(center.operations.count, 1)
+    }
+
+    func testRollbackToPreviousVersionAcquiresSingleFlightLockBlocksOverlapAndFinishesOnError() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-updateflow-rollback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let appName = "DevType-FlowRollback-\(UUID().uuidString).app"
+        let targetApp = tempRoot.appendingPathComponent(appName, isDirectory: true)
+        let backupURL = UpdateInstaller.previousBackupURL(for: targetApp)
+        try? FileManager.default.removeItem(at: backupURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        try makeFakeAppBundle(at: targetApp, version: "1.6.1")
+        try makeFakeAppBundle(at: backupURL, version: "1.6.0")
+
+        let center = AsyncOperationCenter()
+        let invocations = Counter()
+        let checkInvocations = Counter()
+        let release = DispatchSemaphore(value: 0)
+        var released = false
+        defer {
+            if !released {
+                release.signal()
+            }
+        }
+
+        let installer = UpdateInstaller(
+            processRunner: { _, _ in
+                invocations.increment()
+                await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.global().async {
+                        _ = release.wait(timeout: .now() + 5)
+                        resume.resume()
+                    }
+                }
+                return UpdateProcessResult(exitCode: 1)
+            },
+            runningAppURL: nil
+        )
+
+        var alerts: [String] = []
+        DevTypeAlert.presenterOverride = { title, _, _, buttons, _, handler in
+            alerts.append(title)
+            if buttons.count == 2 {
+                handler?(0)
+            }
+        }
+
+        let backup = PreviousBackupInfo(backupURL: backupURL, version: "1.6.0", buildNumber: "100")
+        UpdateFlow.rollbackToPreviousVersion(
+            backup: backup,
+            window: nil,
+            operationCenter: center,
+            installer: installer,
+            targetAppURL: targetApp
+        )
+
+        XCTAssertTrue(center.isRunning(.updateInstall))
+        let opID = try XCTUnwrap(center.operation(ofKind: .updateInstall)?.id)
+
+        // Overlapping rollback and manual update check must be blocked while rollback holds `.updateInstall`.
+        UpdateFlow.rollbackToPreviousVersion(
+            backup: backup,
+            window: nil,
+            operationCenter: center,
+            installer: installer,
+            targetAppURL: targetApp
+        )
+        UpdateFlow.checkManually(window: nil, operationCenter: center) {
+            checkInvocations.increment()
+            return .failed(.offline)
+        }
+
+        released = true
+        release.signal()
+
+        let finished = expectation(description: "rollback finishes and releases .updateInstall on error")
+        let token = center.addObserver(deliverInitial: true) { ops in
+            if !ops.contains(where: { $0.kind == .updateInstall }) {
+                finished.fulfill()
+            }
+        }
+        defer { center.removeObserver(token) }
+        wait(for: [finished], timeout: 5)
+
+        XCTAssertFalse(center.isRunning(.updateInstall))
+        XCTAssertEqual(center.terminalOutcome(for: opID), .failed)
+        XCTAssertEqual(invocations.value, 1, "overlapping rollback must not start a second swap")
+        XCTAssertEqual(checkInvocations.value, 0, "manual update check must be blocked during rollback")
+        XCTAssertEqual(alerts.count, 2, "expected confirmation alert followed by rollback failure alert")
+    }
+
+    func testRollbackConfirmationHandlerRejectsConcurrentInstallStartedWhileAlertWasOpen() throws {
+        let center = AsyncOperationCenter()
+        let invocations = Counter()
+        let installer = UpdateInstaller(
+            processRunner: { _, _ in
+                invocations.increment()
+                return UpdateProcessResult(exitCode: 1)
+            },
+            runningAppURL: nil
+        )
+
+        var confirmHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            confirmHandler = handler
+        }
+
+        let backup = PreviousBackupInfo(
+            backupURL: URL(fileURLWithPath: "/tmp/DevType.app", isDirectory: true),
+            version: "1.6.0",
+            buildNumber: "100"
+        )
+        let targetApp = URL(fileURLWithPath: "/tmp/Target/DevType.app", isDirectory: true)
+
+        UpdateFlow.rollbackToPreviousVersion(
+            backup: backup,
+            window: nil,
+            operationCenter: center,
+            installer: installer,
+            targetAppURL: targetApp
+        )
+        let capturedHandler = try XCTUnwrap(confirmHandler)
+
+        let activeID = try XCTUnwrap(center.begin(
+            kind: .updateInstall,
+            title: "Concurrent install",
+            detail: nil,
+            progress: .indeterminate,
+            showsInFloatingHUD: true,
+            blocksPreferencesLocalization: false,
+            singleFlight: true,
+            onCancel: nil
+        ))
+        defer { center.finish(id: activeID, outcome: .completed) }
+
+        capturedHandler(0)
+
+        XCTAssertEqual(center.operations.count, 1)
+        XCTAssertEqual(invocations.value, 0, "single-flight begin must reject rollback after concurrent install starts")
+    }
+
+    private func makeFakeAppBundle(at url: URL, version: String) throws {
+        let fm = FileManager.default
+        let macOSDir = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": UpdateInstaller.expectedBundleIdentifier,
+            "CFBundleExecutable": UpdateInstaller.expectedExecutableName,
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": "100"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: url.appendingPathComponent("Contents/Info.plist"))
+
+        let exeURL = macOSDir.appendingPathComponent(UpdateInstaller.expectedExecutableName)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exeURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+    }
 }

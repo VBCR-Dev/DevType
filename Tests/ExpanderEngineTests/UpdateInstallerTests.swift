@@ -54,6 +54,7 @@ final class UpdateInstallerTests: XCTestCase {
     private func mockProcessRunner(
         codesignSucceeds: @escaping @Sendable (String) -> Bool = { _ in true },
         signedByTeam: Bool = true,
+        signedByTeamForPath: (@Sendable (String) -> Bool)? = nil,
         spctlExitCode: Int32 = 0,
         designatedRequirement: @escaping @Sendable (String) -> String? = { _ in nil }
     ) -> UpdateInstaller.ProcessRunner {
@@ -68,7 +69,8 @@ final class UpdateInstallerTests: XCTestCase {
                 let targetPath = arguments.last ?? ""
                 if arguments.contains("-R") {
                     XCTAssertTrue(arguments.contains("=\(UpdateInstaller.developerRequirement)"))
-                    return UpdateProcessResult(exitCode: signedByTeam ? 0 : 3)
+                    let matchesTeam = signedByTeamForPath?(targetPath) ?? signedByTeam
+                    return UpdateProcessResult(exitCode: matchesTeam ? 0 : 3)
                 }
                 if arguments.contains("--verify") {
                     return UpdateProcessResult(exitCode: codesignSucceeds(targetPath) ? 0 : 1)
@@ -373,6 +375,132 @@ final class UpdateInstallerTests: XCTestCase {
         } catch let error as UpdateInstallError {
             XCTAssertEqual(error, .signingIdentityMismatch)
         }
+    }
+
+    func testVerifiedPreviousBackupRejectsUntrustedBackupAndLeavesTargetUntouched() async throws {
+        let appName = "DevType-UntrustedRollback-\(UUID().uuidString).app"
+        let targetApp = tempRoot.appendingPathComponent(appName, isDirectory: true)
+        let backupURL = UpdateInstaller.previousBackupURL(for: targetApp)
+        try? FileManager.default.removeItem(at: backupURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        try makeFakeAppBundle(at: targetApp, version: "1.6.1")
+        try makeFakeAppBundle(at: backupURL, version: "1.6.0")
+
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(signedByTeam: false),
+            runningAppURL: nil
+        )
+        try await installer.validateAppBundle(at: backupURL, expectedVersion: nil)
+
+        let verified = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertNil(verified, "backup failing verifyDeveloperSignature must be rejected")
+
+        do {
+            _ = try await installer.rollbackToPrevious(targetAppURL: targetApp)
+            XCTFail("Expected noPreviousBackup error for untrusted rollback backup")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .noPreviousBackup)
+        }
+        XCTAssertEqual(installedVersion(targetApp), "1.6.1", "the installed bundle must not be touched")
+    }
+
+    func testVerifiedPreviousBackupRejectsBackupWithMismatchedDesignatedRequirement() async throws {
+        let appName = "DevType-MismatchedRollback-\(UUID().uuidString).app"
+        let runningApp = tempRoot.appendingPathComponent("Running/\(appName)", isDirectory: true)
+        let targetApp = tempRoot.appendingPathComponent("Applications/\(appName)", isDirectory: true)
+        let backupURL = UpdateInstaller.previousBackupURL(for: targetApp)
+        try? FileManager.default.removeItem(at: backupURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        try makeFakeAppBundle(at: runningApp, version: "1.6.1")
+        try makeFakeAppBundle(at: targetApp, version: "1.6.1")
+        try makeFakeAppBundle(at: backupURL, version: "1.6.0")
+
+        let runningPath = runningApp.path
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(
+                signedByTeam: true,
+                designatedRequirement: { path in
+                    path == runningPath ? Self.developerIDRequirement : Self.otherTeamRequirement
+                }
+            ),
+            runningAppURL: runningApp
+        )
+
+        let verified = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertNil(verified, "backup with a mismatched designated requirement must be rejected")
+    }
+
+    /// Runs the real `codesign`: an ad-hoc signed rollback backup passes `validateAppBundle`
+    /// but must be rejected by `verifiedPreviousBackup` and `rollbackToPrevious`.
+    func testRealCodesignVerifiedPreviousBackupRejectsAdHocSignedBackup() async throws {
+        let appName = "DevType-AdHocRollback-\(UUID().uuidString).app"
+        let targetApp = tempRoot.appendingPathComponent(appName, isDirectory: true)
+        let backupURL = UpdateInstaller.previousBackupURL(for: targetApp)
+        try? FileManager.default.removeItem(at: backupURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        try makeFakeAppBundle(at: targetApp, version: "1.6.1")
+        try makeFakeAppBundle(at: backupURL, version: "1.6.0")
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--identifier", UpdateInstaller.expectedBundleIdentifier, backupURL.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+
+        let installer = UpdateInstaller(runningAppURL: nil)
+        try await installer.validateAppBundle(at: backupURL, expectedVersion: nil)
+
+        let verified = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertNil(verified, "an ad-hoc signed backup must not pass verifiedPreviousBackup")
+
+        do {
+            _ = try await installer.rollbackToPrevious(targetAppURL: targetApp)
+            XCTFail("Expected noPreviousBackup error for ad-hoc signed backup")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .noPreviousBackup)
+        }
+        XCTAssertEqual(installedVersion(targetApp), "1.6.1")
+    }
+
+    func testRollbackRestoresCurrentAppWhenPostSwapDeveloperSignatureFails() async throws {
+        let installDir = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let appName = "DevType-PostSwapRollback-\(UUID().uuidString).app"
+        let targetApp = installDir.appendingPathComponent(appName, isDirectory: true)
+        let backupURL = UpdateInstaller.previousBackupURL(for: targetApp)
+        try? FileManager.default.removeItem(at: backupURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        try makeFakeAppBundle(at: targetApp, version: "1.6.1")
+        try makeFakeAppBundle(at: backupURL, version: "1.6.0")
+
+        // Pre-swap verification on `backupURL` succeeds, but post-swap team signature
+        // verification on `targetApp` fails (simulating a TOCTOU swap or corrupt signature).
+        let targetPath = targetApp.path
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(signedByTeamForPath: { path in
+                path != targetPath
+            }),
+            runningAppURL: nil
+        )
+
+        do {
+            _ = try await installer.rollbackToPrevious(targetAppURL: targetApp)
+            XCTFail("Expected rollbackFailed when post-swap verifyDeveloperSignature fails")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .rollbackFailed)
+        }
+
+        XCTAssertEqual(
+            installedVersion(targetApp),
+            "1.6.1",
+            "displaced current bundle must be restored when post-swap signature verification fails"
+        )
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: installDir.path), [appName])
     }
 
     // MARK: - Relaunch helper
