@@ -435,7 +435,11 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func rollbackToPreviousVersion() {
         guard let verifiedBackup else { return }
-        UpdateFlow.rollbackToPreviousVersion(backup: verifiedBackup, window: view.window)
+        UpdateFlow.rollbackToPreviousVersion(
+            backup: verifiedBackup,
+            window: view.window,
+            operationCenter: operationCenter
+        )
     }
 
     private func refreshPreviousBackupAvailability() {

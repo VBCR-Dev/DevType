@@ -475,9 +475,13 @@ enum UpdateFlow {
     static func rollbackToPreviousVersion(
         backup: PreviousBackupInfo,
         window: NSWindow? = nil,
-        installer: UpdateInstaller = .shared
+        operationCenter: AsyncOperationCenter = .shared,
+        installer: UpdateInstaller = .shared,
+        targetAppURL: URL? = UpdateInstaller.currentInstalledAppURL()
     ) {
-        guard let targetAppURL = UpdateInstaller.currentInstalledAppURL() else {
+        guard !operationCenter.isRunning(.updateInstall) else { return }
+
+        guard let targetAppURL else {
             DevTypeAlert.warn(
                 title: loc.s("updates.rollback.failedTitle"),
                 message: UpdateInstallError.targetNotInstalledBundle.userMessage,
@@ -494,12 +498,30 @@ enum UpdateFlow {
             style: .warning,
             window: window
         ) {
+            guard let opID = operationCenter.begin(
+                kind: .updateInstall,
+                title: loc.s("prefs.general.updates.rollbackVersion", backup.version),
+                detail: loc.s("activity.op.updateInstall.inspecting"),
+                progress: .indeterminate,
+                showsInFloatingHUD: true,
+                blocksPreferencesLocalization: false,
+                singleFlight: true,
+                onCancel: nil
+            ) else { return }
+
             Task { @MainActor in
+                var terminalOutcome: AsyncOperationTerminalOutcome = .completed
+                defer {
+                    operationCenter.finish(id: opID, outcome: terminalOutcome)
+                }
+
                 do {
                     _ = try await installer.rollbackToPrevious(targetAppURL: targetAppURL)
+                    applyInstallProgress(.relaunching, opID: opID, operationCenter: operationCenter)
                     try UpdateInstaller.spawnRelaunchHelper(appURL: targetAppURL, previousBackupURL: nil)
                     NSApp.terminate(nil)
                 } catch let error as UpdateInstallError {
+                    terminalOutcome = error == .cancelled ? .cancelled : .failed
                     DevTypeLog.updates.error(
                         "rollback failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
                     )
@@ -509,6 +531,7 @@ enum UpdateFlow {
                         window: window
                     )
                 } catch {
+                    terminalOutcome = .failed
                     DevTypeLog.updates.error(
                         "rollback failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
                     )

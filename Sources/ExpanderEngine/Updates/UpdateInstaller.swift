@@ -752,6 +752,7 @@ public actor UpdateInstaller {
 
         do {
             try await validateAppBundle(at: backupURL, expectedVersion: nil)
+            try await verifyDeveloperSignature(backupURL)
         } catch {
             return nil
         }
@@ -799,6 +800,7 @@ public actor UpdateInstaller {
 
         do {
             try await validateAppBundle(at: targetAppURL, expectedVersion: nil)
+            try await verifyDeveloperSignature(targetAppURL)
         } catch {
             let invalidURL = Self.uniqueAdjacentURL(for: targetAppURL, suffix: ".invalid")
             if (try? fm.moveItem(at: targetAppURL, to: invalidURL)) != nil {
