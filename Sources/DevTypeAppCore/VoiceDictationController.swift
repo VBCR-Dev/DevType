@@ -406,9 +406,14 @@ public final class VoiceDictationController: @unchecked Sendable {
             @escaping (SelectionReader.SourceUnavailability) -> Void,
             @escaping (@escaping @Sendable () -> Bool) -> Void
         ) -> Void)? = nil,
-        onInjectAIText: ((String, SelectionReplacement?) -> Void)? = nil
     ) -> VoiceDictationController {
-        let controller = VoiceDictationController(muteStore: muteStore)
+        let controller = VoiceDictationController(
+            muteStore: muteStore,
+            speechHandoff: skipsHardwareDictationStartForTesting ? {} : {
+                await VoiceSpeechController.shared.stopForDictationHandoff()
+            },
+            skipsHardwareDictationStartForTesting: skipsHardwareDictationStartForTesting
+        )
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
         controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
@@ -522,6 +527,10 @@ public final class VoiceDictationController: @unchecked Sendable {
     @MainActor
     func restoreForTesting(_ text: String?, to destination: NSRunningApplication? = nil) {
         restore(text, to: destination)
+    }
+
+    func handlePhaseForTesting(_ phase: SessionPhase, attempt: VoiceDictationLifecycle.Attempt) {
+        handlePhase(phase, attempt: attempt)
     }
 
     // MARK: - Launch
@@ -715,21 +724,53 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
     }
 
+    private enum HandsFreeLockAction {
+        case ignore
+        case promoteLocalOnly
+        case notifyCoordinator(attempt: VoiceDictationLifecycle.Attempt, pendingStart: Task<Void, Never>?)
+    }
+
     /// Transitions an active `.hold` session to `.handsFree` so the user can release the key
     /// without stopping capture.
     public func lockInHandsFree() {
-        let transitioned = lock.withLock { () -> Bool in
-            guard lifecycle.phase != .idle, activeDictationMode == .hold else { return false }
-            activeDictationMode = .handsFree
-            return true
+        let action: HandsFreeLockAction = lock.withLock {
+            guard activeDictationMode == .hold else { return .ignore }
+            switch lifecycle.phase {
+            case .idle, .finishing:
+                return .ignore
+            case .preparing, .awaitingPreflight:
+                activeDictationMode = .handsFree
+                return .promoteLocalOnly
+            case .starting(let attempt):
+                activeDictationMode = .handsFree
+                let pendingStart = coordinatorStartTask?.attempt == attempt ? coordinatorStartTask?.task : nil
+                return .notifyCoordinator(attempt: attempt, pendingStart: pendingStart)
+            case .active(let attempt):
+                activeDictationMode = .handsFree
+                return .notifyCoordinator(attempt: attempt, pendingStart: nil)
+            }
         }
-        guard transitioned else { return }
-        EventTapEngine.shared.notifyVoiceSessionLockedHandsFree()
-        Task {
-            _ = await VoiceSessionCoordinator.shared.lockInHandsFree()
-        }
-        DispatchQueue.main.async {
-            VoiceHUDPanel.shared.updateDictationMode(.handsFree)
+        switch action {
+        case .ignore:
+            return
+        case .promoteLocalOnly:
+            EventTapEngine.shared.notifyVoiceSessionLockedHandsFree()
+            DispatchQueue.main.async {
+                VoiceHUDPanel.shared.updateDictationMode(.handsFree)
+            }
+        case .notifyCoordinator(let attempt, let pendingStart):
+            EventTapEngine.shared.notifyVoiceSessionLockedHandsFree()
+            Task { [weak self] in
+                await pendingStart?.value
+                guard let self,
+                      self.lock.withLock({ self.lifecycle.phase == .active(attempt: attempt) }) else {
+                    return
+                }
+                _ = await VoiceSessionCoordinator.shared.lockInHandsFree()
+            }
+            DispatchQueue.main.async {
+                VoiceHUDPanel.shared.updateDictationMode(.handsFree)
+            }
         }
     }
 
@@ -1395,11 +1436,13 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
 
         do {
-            let effectiveMode = lock.withLock { activeDictationMode }
             // Single active audio owner: stop any speech synthesis before opening the microphone
             // so spoken output cannot leak into the dictation transcript.
             await performSpeechHandoff()
-            guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
+            guard let effectiveMode: DictationMode = lock.withLock({
+                guard lifecycle.mayEnterCoordinator(attempt: attempt) else { return nil }
+                return activeDictationMode
+            }) else {
                 clearCoordinatorStartTask(attempt: attempt)
                 return
             }
@@ -1578,7 +1621,9 @@ public final class VoiceDictationController: @unchecked Sendable {
             var becameIdle = false
             switch phase {
             case .capturing(let mode):
-                activeDictationMode = mode
+                if !(activeDictationMode == .handsFree && mode == .hold) {
+                    activeDictationMode = mode
+                }
             case .finalizingAudio, .recognizing, .validatingRaw, .correcting, .validatingCorrection,
                  .readyForDelivery, .delivering:
                 _ = lifecycle.markFinishing(attempt: attempt)
@@ -1607,11 +1652,11 @@ public final class VoiceDictationController: @unchecked Sendable {
             case .preparing:
                 VoiceHUDPanel.shared.updateState(.listening(modelName: modelName, mode: mode))
 
-            case .capturing(let captureMode):
-                if VoiceHUDPanel.shared.isVisible && captureMode == .handsFree && VoiceHUDPanel.shared.currentDictationMode == .hold {
-                    VoiceHUDPanel.shared.updateDictationMode(captureMode)
+            case .capturing:
+                if VoiceHUDPanel.shared.isVisible && mode == .handsFree && VoiceHUDPanel.shared.currentDictationMode == .hold {
+                    VoiceHUDPanel.shared.updateDictationMode(mode)
                 } else {
-                    VoiceHUDPanel.shared.updateState(.listening(modelName: modelName, mode: captureMode))
+                    VoiceHUDPanel.shared.updateState(.listening(modelName: modelName, mode: mode))
                 }
 
             case .finalizingAudio, .recognizing, .validatingRaw, .correcting, .validatingCorrection:
