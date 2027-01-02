@@ -1828,7 +1828,7 @@ public final class TextInjectionPipeline {
             canPostEvents: snapshot.canPostEvents,
             eraseEmpty: request.erasePlan.isEmpty,
             hasIME: hasIME
-        )
+        ) && (!request.snippet.isImageSnippet || environment.secureInputActive())
 
         if allowSecureClipboard {
             let operation = request.operation
