@@ -1,0 +1,22 @@
+# The `run-benchmarks` label: run every benchmark gate on a pull request before it merges.
+#
+# Separate from ci.yml so that adding a label never restarts or replaces the required checks. Later
+# pushes to a labeled pull request get the same gates from ci.yml itself.
+name: PR benchmarks
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    if: github.event.label.name == 'run-benchmarks'
+    uses: ./.github/workflows/ci.yml
+    with:
+      profile: perf
+    # A ceiling, not a grant: ci.yml's history jobs ask for it and run only on main.
+    permissions:
+      contents: write

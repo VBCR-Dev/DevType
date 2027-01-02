@@ -91,7 +91,7 @@ jobs:
                   [
                       "gh",
                       "api",
-                      f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=20",
+                      f"repos/{repo}/actions/workflows/postsubmit.yml/runs?branch=main&status=success&per_page=20",
                   ],
                   capture_output=True,
                   text=True,
@@ -101,7 +101,7 @@ jobs:
                   runs = json.loads(runs_proc.stdout).get("workflow_runs", [])
               else:
                   print(
-                      f"::warning::Unable to query recent green main CI runs: {runs_proc.stderr.strip()}",
+                      f"::warning::Unable to query recent green postsubmit runs: {runs_proc.stderr.strip()}",
                       file=sys.stderr,
                   )
                   runs = []

@@ -1,0 +1,135 @@
+# Every CI gate, once per batch of merges instead of once per pull request push.
+#
+# Three times a day, if main moved since the last green batch, run ci.yml's full profile on main.
+# The paired benchmarks compare with that last green batch, so one run covers every merge since.
+# A failing batch opens (or updates) one issue that lists the merges to look at; the next green
+# batch closes it. A successful run of this workflow always means its commit passed every gate.
+name: Postsubmit
+
+on:
+  schedule:
+    # Off the hour, when GitHub's scheduler is least loaded.
+    - cron: '23 1,9,17 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: postsubmit
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Find what merged since the last green batch
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Plan the batch
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          green="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/postsubmit.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')"
+          run=true
+          if [[ -n "${green}" ]] && git merge-base --is-ancestor "${green}" HEAD; then
+            base="${green}"
+            if [[ "${green}" == "${GITHUB_SHA}" ]]; then
+              # A manual run on a green commit is a deliberate repeat.
+              base="$(git rev-parse HEAD^1)"
+              if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then run=false; fi
+            fi
+          else
+            base="$(git rev-parse HEAD^1)"
+          fi
+          {
+            echo "run=${run}"
+            echo "base=${base}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "run=${run}; ${base}..${GITHUB_SHA} ($(git rev-list --first-parent --count "${base}..HEAD") merges)" \
+            | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  ci:
+    name: Full CI
+    needs: [plan]
+    if: needs.plan.outputs.run == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      profile: full
+      base: ${{ needs.plan.outputs.base }}
+    # A ceiling, not a grant: only ci.yml's two history jobs ask for it.
+    permissions:
+      contents: write
+
+  report:
+    name: Report the batch
+    needs: [plan, ci]
+    if: ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Open, update or close the postsubmit issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.ci.result }}
+          BASE: ${{ needs.plan.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Postsubmit CI is failing on main
+        run: |
+          set -euo pipefail
+          issue="$(gh api "repos/${GH_REPO}/issues?state=open&per_page=100&creator=github-actions%5Bbot%5D" \
+            --jq '[.[] | select(.title == env.TITLE and .pull_request == null)][0].number // empty')"
+
+          if [[ "${RESULT}" == "success" ]]; then
+            if [[ -n "${issue}" ]]; then
+              gh issue close "${issue}" --comment "Green again at ${GITHUB_SHA}: ${RUN_URL}"
+            fi
+            exit 0
+          fi
+
+          body="$(mktemp)"
+          {
+            echo "A batch of merges failed a gate that pull requests do not always run: ${RUN_URL}"
+            echo
+            echo "**Failed jobs**"
+            echo
+            gh api --paginate "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.html_url))"'
+            echo
+            echo "**Merged since the last green batch** (\`${BASE}..${GITHUB_SHA}\`)"
+            echo
+            # Commit subjects are written by others: print only the hash and the PR number.
+            git log --first-parent --max-count=100 --format='%h %s' "${BASE}..${GITHUB_SHA}" \
+              | sed -E 's/^([0-9a-f]+) Merge pull request #([0-9]+) .*$/- #\2 (\1)/; s/^([0-9a-f]+) .*$/- \1/'
+            echo
+            echo "To test one of them alone, add the \`run-benchmarks\` label to a pull request that reverts it."
+          } > "${body}"
+          if [[ -n "${issue}" ]]; then
+            gh issue edit "${issue}" --body-file "${body}"
+          else
+            gh issue create --title "${TITLE}" --body-file "${body}"
+          fi

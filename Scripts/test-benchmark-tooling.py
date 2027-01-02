@@ -702,12 +702,13 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("runs-on: xcode-27", pr_header)
         self.assertIn("timeout-minutes: 45", pr_header)
         self.assertNotIn("continue-on-error: true", pr_header)
-        self.assertIn("if: github.event_name == 'pull_request'", pr_header)
+        self.assertIn("needs.route.outputs.benchmark_pr != 'false'", pr_header)
+        self.assertIn("(github.event_name == 'pull_request' || inputs.base != '')", pr_header)
         self.assertNotIn("run-benchmarks", pr_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", pr_body)
         self.assertIn("--tier pr", pr_body)
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", pr_body)
-        self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', pr_body)
+        self.assertIn('--compare-base-ref "${{ inputs.base || github.event.pull_request.base.sha }}"', pr_body)
         self.assertIn("--strict-new", pr_body)
         self.assertIn("--max-retries 1", pr_body)
 
@@ -715,13 +716,8 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         full_header = full_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: xcode-27", full_header)
         self.assertIn("continue-on-error: true", full_header)
-        self.assertIn("github.event_name == 'workflow_call'", full_header)
-        self.assertIn("github.event_name == 'workflow_dispatch'", full_header)
-        self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", full_header)
-        self.assertIn(
-            "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))",
-            full_header,
-        )
+        # Which runs need it is Scripts/ci-route.py's decision, tested in test-ci-route.py.
+        self.assertIn("if: needs.route.outputs.benchmark_full == 'true'", full_header)
         self.assertIn("--tier full", full_body)
         self.assertNotIn("--compare-base-ref", full_body)
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", full_body)
@@ -740,10 +736,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("runs-on: xcode-27", md_header)
         self.assertIn("timeout-minutes: 30", md_header)
         self.assertNotIn("continue-on-error: true", md_header)
-        self.assertIn("github.event_name == 'pull_request'", md_header)
-        self.assertIn("github.event_name == 'workflow_call'", md_header)
-        self.assertIn("github.event_name == 'workflow_dispatch'", md_header)
-        self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", md_header)
+        self.assertIn("needs.route.outputs.benchmark_markdown != 'false'", md_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", md_body)
         self.assertIn("--tier markdown", md_body)
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
@@ -753,11 +746,11 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--max-retries 1", md_body)
 
         hist_body = ci.split("\n  benchmark-markdown-history:\n", 1)[1].split(
-            "\n  resource-metrics-filter:\n", 1
+            "\n  resource-metrics:\n", 1
         )[0]
         hist_header = hist_body.split("\n    steps:\n", 1)[0]
         self.assertIn("needs: [benchmark-markdown]", hist_header)
-        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", hist_header)
+        self.assertIn("if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch'", hist_header)
         self.assertIn("continue-on-error: true", hist_header)
         self.assertIn("contents: write", hist_header)
         self.assertIn("Scripts/publish-markdown-benchmark-history.py", hist_body)

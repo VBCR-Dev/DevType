@@ -102,12 +102,12 @@ else
   echo "ok: workflows do not inline actions/cache"
   PASS=$((PASS + 1))
 fi
-# shellcheck disable=SC2016 # GitHub Actions expression, not a shell expansion
-if ! grep -q 'runner: ${{ matrix.runner }}' "${ROOT}/.github/workflows/ci.yml"; then
-  echo "FAIL: test job does not pass the matrix runner into the cache action" >&2
+macos15_job="$(sed -n '/runs-on: macos-15$/,/^  [a-z-]*:$/p' "${ROOT}/.github/workflows/ci.yml")"
+if ! grep -q 'runner: macos-15$' <<< "${macos15_job}"; then
+  echo "FAIL: the macOS 15 job does not pass its own label into the cache action" >&2
   FAIL=$((FAIL + 1))
 else
-  echo "ok: test job passes the matrix runner"
+  echo "ok: the macOS 15 job passes its own label"
   PASS=$((PASS + 1))
 fi
 for wf in ci.yml release.yml; do

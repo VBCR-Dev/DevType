@@ -4,6 +4,17 @@
 # rewrites text in other applications by erasing characters before injecting.
 # A regression in AbbreviationMatcher or ErasePlan silently destroys user text.
 # That is the class of bug this workflow exists to catch.
+#
+# macOS runner minutes are the bottleneck, so gates run in tiers (docs/DEVELOPMENT.md, "CI tiers"):
+#   pull request  `test` and `lint` always; the other gates when Scripts/ci-route.py says the
+#                 change can break what only they check
+#   push to main  `test` and `lint`
+#   postsubmit    every gate, once per batch of merges (postsubmit.yml calls this workflow)
+#   release tag   every gate that needs no base commit (release.yml calls this workflow)
+#
+# Branch protection requires jobs here by name. GitHub counts a job skipped by its `if` as passing,
+# so `test` and `lint` must never depend on `route`, and a routed gate runs unless `route` printed
+# exactly 'false' for it: a broken router runs more, never less.
 name: CI
 
 on:
@@ -13,9 +24,20 @@ on:
     # workflow. A second `v*` push here raced the reusable suite for macOS
     # runners and did not add a distinct gate.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    # Not `labeled`: any label would cancel the run in progress and start it over.
+    # pr-benchmarks.yml handles the run-benchmarks label.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      profile:
+        description: 'Scripts/ci-route.py profile. Empty picks one from the event.'
+        type: string
+        default: ''
+      base:
+        description: 'Commit the paired benchmark gates compare with. Empty skips them outside pull requests.'
+        type: string
+        default: ''
 
 concurrency:
   # Called workflows inherit the caller's workflow name. Keep this distinct
@@ -28,25 +50,54 @@ permissions:
   contents: read
 
 jobs:
-  # One definition for both images. macos-15 with Xcode 16.4 keeps
-  # canImport(FoundationModels) false (stub + .macOS(.v14) guard); xcode-27 makes it
-  # true so AITextTransformer is actually built and tested, with the Xcode that ships
-  # the release. fail-fast is off so a failure on one image still reports the other.
-  # GitHub retired its macOS 14 image in November 2026, so nothing here runs on
-  # macOS 14, DevType's minimum version.
+  route:
+    name: Route CI gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos15: ${{ steps.route.outputs.macos15 }}
+      package: ${{ steps.route.outputs.package }}
+      markdown_eval: ${{ steps.route.outputs.markdown_eval }}
+      benchmark_pr: ${{ steps.route.outputs.benchmark_pr }}
+      benchmark_extended: ${{ steps.route.outputs.benchmark_extended }}
+      benchmark_markdown: ${{ steps.route.outputs.benchmark_markdown }}
+      benchmark_full: ${{ steps.route.outputs.benchmark_full }}
+      resource_metrics: ${{ steps.route.outputs.resource_metrics }}
+      suites: ${{ steps.route.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Choose gates for this change
+        id: route
+        env:
+          # In a called workflow github.event_name is the caller's event, never 'workflow_call'.
+          PROFILE: >-
+            ${{ inputs.profile
+            || (github.event_name == 'pull_request' && 'presubmit')
+            || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'merge')
+            || 'full' }}
+          BASE_SHA: ${{ inputs.base || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'run-benchmarks') }}
+        run: |
+          set -euo pipefail
+          args=(--profile "${PROFILE}" --base "${BASE_SHA}" --head "${HEAD_SHA}")
+          if [[ "${LABELED}" == "true" ]]; then args+=(--labeled); fi
+          python3 ./Scripts/ci-route.py "${args[@]}" \
+            --github-output "${GITHUB_OUTPUT}" --summary "${GITHUB_STEP_SUMMARY}"
+
+  # xcode-27 makes canImport(FoundationModels) true, so AITextTransformer is actually built and
+  # tested, with the Xcode that ships the release. GitHub retired its macOS 14 image in November
+  # 2026, so nothing here runs on macOS 14, DevType's minimum version.
   test:
-    name: Build & test (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
-    # macOS 15 builds twice and takes 19 to 28 minutes on main; a slow image needs more than 30.
+    name: Build & test (Xcode 27)
+    # No `needs`: see the note on branch protection at the top of this file.
+    if: inputs.profile != 'perf'
+    runs-on: xcode-27
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            name: macOS 15
-          - runner: xcode-27
-            name: Xcode 27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +109,40 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: ${{ matrix.runner }}
+          runner: xcode-27
+
+      - name: Build (debug)
+        run: swift build --build-tests
+
+      - name: Test
+        # ExpanderEngineTests is headless: no window server, no TCC grants.
+        # Tests that need a real event tap or AX access must stay out of this
+        # target. Debug timings are not the gate; strip DEVTYPE_BENCH so a
+        # caller cannot fail the suite on a wall-clock ceiling.
+        run: env -u DEVTYPE_BENCH ./Scripts/test.sh --skip-build
+
+  # Xcode 16.4 keeps canImport(FoundationModels) false (stub + .macOS(.v14) guard). Of 41 runs in
+  # late December 2026 where both images finished the suite, 40 gave the same verdict, so a pull
+  # request runs this only when it touches version-conditional code or the manifest.
+  test-macos-15:
+    name: Build & test (macOS 15)
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.macos15 != 'false' }}
+    runs-on: macos-15
+    # Builds twice and takes 19 to 28 minutes on main; a slow image needs more than 30.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # package-app.sh derives the version from `git describe`; a shallow
+          # clone has no tags and would stamp every build 0.0.0.
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-15
 
       - name: Build (debug)
         run: swift build --build-tests
@@ -66,31 +150,25 @@ jobs:
       - name: Compile colour catalogs SwiftPM left raw
         # Xcode 16.4's SwiftPM copies Colors.xcassets uncompiled. Xcode 27 compiles it, and the
         # package job requires that, so this must not run there and hide a regression.
-        if: matrix.runner == 'macos-15'
         run: ./Scripts/compile-asset-catalogs.sh "$(swift build --show-bin-path)"
 
       - name: Test
-        # ExpanderEngineTests is headless: no window server, no TCC grants.
-        # Tests that need a real event tap or AX access must stay out of this
-        # target. Debug timings are not the gate; strip DEVTYPE_BENCH so a
-        # caller cannot fail the suite on a wall-clock ceiling.
         # --skip-build: a rebuild could replace the bundle prepared above.
         run: env -u DEVTYPE_BENCH ./Scripts/test.sh --skip-build
 
       - name: Build (release)
-        # The release configuration compiled on macOS 15 is the only place the stub path
-        # (canImport(FoundationModels) false) is built with optimisation. On Xcode 27 the
-        # `package` job below runs the identical `swift build -c release` and then asserts on the
-        # bundle, so repeating it here only added about 2.5 minutes to this job's wall time.
-        if: matrix.runner == 'macos-15'
+        # The only place the stub path (canImport(FoundationModels) false) is built with
+        # optimisation. On Xcode 27 the `package` job runs the identical release build.
         run: swift build -c release
 
   package:
     name: Package .app
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.package != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 30
     # No `needs: [test]`. Packaging is an independent compile on its own runner, so waiting for the
-    # two test jobs put its roughly 5 minutes behind theirs on every run. A failing test still
+    # test jobs put its roughly 5 minutes behind theirs on every run. A failing test still
     # fails this workflow (and so blocks Release, which needs the whole of it); the cost is that an
     # unsigned bundle may be uploaded for a commit whose tests failed, which is a 14-day artifact
     # and not something the release job consumes.
@@ -130,6 +208,8 @@ jobs:
 
   lint:
     name: Repo hygiene & Swift lint
+    # No `needs`: see the note on branch protection at the top of this file.
+    if: inputs.profile != 'perf'
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
@@ -164,15 +244,20 @@ jobs:
 
   benchmark-pr:
     name: Release benchmarks (Xcode 27, PR paired gate)
+    needs: [route]
     runs-on: xcode-27
     timeout-minutes: 45
-    # Blocking paired base-versus-head release gate on every pull request (no label required).
-    # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
-    # git worktree for the PR base SHA and the head checkout on the same xcode-27 runner,
+    # Blocking paired base-versus-head release gate: before merge when a pull request touches the
+    # keystroke path or the benchmark harness (no label required), otherwise once per postsubmit
+    # batch against the last green batch. Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
+    # git worktree for the base commit and the head checkout on the same xcode-27 runner,
     # eliminating cross-runner hardware drift while enforcing relative regression bounds,
     # empirical noise floors, and absolute ceilings from hosted-macos-26-baseline.json.
     # Failing suites are retried once in pairs (base + head) to filter transient runner jitter.
-    if: github.event_name == 'pull_request'
+    if: >-
+      !cancelled() &&
+      needs.route.outputs.benchmark_pr != 'false' &&
+      (github.event_name == 'pull_request' || inputs.base != '')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,7 +274,7 @@ jobs:
           python3 ./Scripts/run-benchmark-gate.py
           --tier pr
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
-          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
+          --compare-base-ref "${{ inputs.base || github.event.pull_request.base.sha }}"
           --output .build/benchmark-report-pr.json
           --strict-new
           --max-retries 1
@@ -204,53 +289,15 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  benchmark-pr-filter:
-    name: Route extended PR benchmark suites
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_run: ${{ steps.route.outputs.should_run }}
-      suites: ${{ steps.route.outputs.suites }}
-      suite_count: ${{ steps.route.outputs.suite_count }}
-      reason: ${{ steps.route.outputs.reason }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Route changed paths to extended benchmark suites
-        id: route
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HAS_BENCH_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-benchmarks') }}
-        run: |
-          set -euo pipefail
-          if [[ "${HAS_BENCH_LABEL}" == "true" ]]; then
-            python3 ./Scripts/route-benchmark-suites.py \
-              --all-suites \
-              --github-output "${GITHUB_OUTPUT}"
-          else
-            python3 ./Scripts/route-benchmark-suites.py \
-              --base-ref "${BASE_SHA}" \
-              --head-ref "${HEAD_SHA}" \
-              --github-output "${GITHUB_OUTPUT}"
-          fi
-
   benchmark-pr-extended:
     name: Release benchmarks (Xcode 27, PR extended shard)
-    needs: [benchmark-pr-filter]
+    needs: [route]
     runs-on: xcode-27
     timeout-minutes: 45
-    # Blocking paired base-versus-head release gate for path-routed extended suites
-    # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
-    # a mapped subsystem, a shared core module, or carries the run-benchmarks label.
-    if: >-
-      github.event_name == 'pull_request' &&
-      needs.benchmark-pr-filter.result == 'success' &&
-      needs.benchmark-pr-filter.outputs.should_run == 'true'
+    # Blocking paired base-versus-head release gate for the suites benchmark-pr leaves out, as
+    # Scripts/route-benchmark-suites.py maps them to the changed paths. Runs in postsubmit
+    # batches, and on a PR that changes the benchmark harness or carries run-benchmarks.
+    if: needs.route.outputs.benchmark_extended == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -264,13 +311,13 @@ jobs:
 
       - name: Run paired PR extended release benchmark shard
         env:
-          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
+          ROUTED_SUITES: ${{ needs.route.outputs.suites }}
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier full
           --suites "${ROUTED_SUITES}"
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
-          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
+          --compare-base-ref "${{ inputs.base || github.event.pull_request.base.sha }}"
           --output .build/benchmark-report-pr-extended.json
           --strict-new
           --max-retries 1
@@ -287,7 +334,7 @@ jobs:
 
   benchmark-pr-extended-gate:
     name: Release benchmarks (PR extended gate)
-    needs: [benchmark-pr-filter, benchmark-pr-extended]
+    needs: [route, benchmark-pr-extended]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -296,15 +343,14 @@ jobs:
     steps:
       - name: Verify extended benchmark shard status
         env:
-          FILTER_RESULT: ${{ needs.benchmark-pr-filter.result }}
-          SHOULD_RUN: ${{ needs.benchmark-pr-filter.outputs.should_run }}
-          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
-          ROUTE_REASON: ${{ needs.benchmark-pr-filter.outputs.reason }}
+          FILTER_RESULT: ${{ needs.route.result }}
+          SHOULD_RUN: ${{ needs.route.outputs.benchmark_extended }}
+          ROUTED_SUITES: ${{ needs.route.outputs.suites }}
           EXTENDED_RESULT: ${{ needs.benchmark-pr-extended.result }}
         run: |
           set -euo pipefail
           if [[ "${FILTER_RESULT}" != "success" ]]; then
-            echo "error: benchmark-pr-filter finished with result '${FILTER_RESULT}'" >&2
+            echo "error: route finished with result '${FILTER_RESULT}'" >&2
             exit 1
           fi
           if [[ "${SHOULD_RUN}" == "true" ]]; then
@@ -312,30 +358,27 @@ jobs:
               echo "error: benchmark-pr-extended failed or was cancelled (result=${EXTENDED_RESULT}, suites=${ROUTED_SUITES})" >&2
               exit 1
             fi
-            echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES}; reason=${ROUTE_REASON})."
+            echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES})."
           else
             if [[ "${EXTENDED_RESULT}" != "skipped" && "${EXTENDED_RESULT}" != "success" ]]; then
               echo "error: unexpected benchmark-pr-extended result '${EXTENDED_RESULT}' when should_run=false" >&2
               exit 1
             fi
-            echo "Skipped extended paired PR benchmark shard (reason=${ROUTE_REASON})."
+            echo "Skipped extended paired PR benchmark shard; the next postsubmit batch runs it."
           fi
 
   benchmark:
     name: Release benchmarks (Xcode 27, full gate)
+    needs: [route]
     runs-on: xcode-27
     timeout-minutes: 30
-    # Full 23-suite release benchmark gate on main pushes, release workflow_call, manual
+    # Full 23-suite release benchmark gate in postsubmit batches, releases, manual
     # dispatch, and pull requests carrying the run-benchmarks label. Advisory until
     # calibrate-benchmarks.yml has landed recorded hosted measurements;
     # release.yml calls this workflow, so failing here would also hold releases. The blocking
     # gate meanwhile is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh against release-baseline.json.
     continue-on-error: true
-    if: >-
-      github.event_name == 'workflow_call' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
+    if: needs.route.outputs.benchmark_full == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,6 +411,8 @@ jobs:
 
   markdown-eval:
     name: Markdown conformance scorecard
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.markdown_eval != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -416,9 +461,7 @@ jobs:
     name: Archive Markdown eval history
     needs: [markdown-eval]
     # Main only: a manual run on a branch must not enter main's trend.
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -480,17 +523,14 @@ jobs:
 
   benchmark-markdown:
     name: Release benchmarks (Xcode 27, Markdown gate)
+    needs: [route]
     runs-on: xcode-27
     timeout-minutes: 30
-    # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
-    # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
+    # Blocking pure-release Markdown benchmark gate on pull requests that touch
+    # Markdown code, postsubmit batches, releases, and manual dispatch, decoupled from the non-Markdown metrics in
     # benchmark-pr and benchmark. Enforces calibrated non-provisional baselines via
     # --forbid-provisional with a bounded single retry (--max-retries 1) for runner jitter.
-    if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'workflow_call' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: ${{ !cancelled() && needs.route.outputs.benchmark_markdown != 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -525,7 +565,7 @@ jobs:
   benchmark-markdown-history:
     name: Archive Markdown benchmark history
     needs: [benchmark-markdown]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Archiving is bookkeeping: a push failure to benchmark-history must not turn main red.
@@ -583,52 +623,9 @@ jobs:
             git ${PUSH_AUTH[@]+"${PUSH_AUTH[@]}"} -C "${HIST_DIR}" push origin HEAD:refs/heads/benchmark-history
           fi
 
-  resource-metrics-filter:
-    name: Detect runtime paths for XCTMetric
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_run: ${{ steps.filter.outputs.should_run }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Check modified runtime paths
-        id: filter
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
-          should_run="false"
-          while IFS= read -r path; do
-            case "${path}" in
-              Sources/*|Tests/*|ResourceMetrics.xctestplan|Scripts/run-resource-metrics.sh|Scripts/extract-xctmetrics.py)
-                should_run="true"
-                break
-                ;;
-            esac
-          done <<< "${changed}"
-          echo "should_run=${should_run}" >> "${GITHUB_OUTPUT}"
-
   resource-metrics:
-    needs: [resource-metrics-filter]
-    if: >-
-      always() &&
-      (
-        github.event_name == 'workflow_call' ||
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (
-          github.event_name == 'pull_request' &&
-          needs.resource-metrics-filter.result == 'success' &&
-          needs.resource-metrics-filter.outputs.should_run == 'true'
-        )
-      )
+    needs: [route]
+    if: needs.route.outputs.resource_metrics == 'true'
     uses: ./.github/workflows/resource-metrics.yml
     # Advisory from CI: a reusable-workflow caller job cannot carry continue-on-error, so
     # CI asks resource-metrics.yml not to enforce the tightened ceilings until xcode-27

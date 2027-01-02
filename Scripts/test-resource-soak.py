@@ -281,20 +281,23 @@ class ResourceSoakWorkflowContractTests(unittest.TestCase):
         self.assertIn("cron: '0 6 * * 1'", on_block)
         self.assertIn("workflow_call:", on_block)
         self.assertIn("default: true", metrics_yml)
-        self.assertIn("github.event_name == 'schedule' || inputs.enforce_baselines", metrics_yml)
+        # postsubmit.yml is scheduled too, and a called workflow sees its caller's event.
+        self.assertIn(
+            "inputs.enforce_baselines || (github.event_name == 'schedule' && github.workflow == 'Resource Metrics')",
+            metrics_yml,
+        )
         self.assertIn("--enforce-baselines", metrics_yml)
 
     def test_ci_workflow_gates_path_filtered_prs_with_resource_metrics_without_soak(self) -> None:
         ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertNotIn("run-resource-soak.sh", ci_yml)
         self.assertNotIn("resource-soak.yml", ci_yml)
-        self.assertIn("resource-metrics-filter:", ci_yml)
         self.assertIn("uses: ./.github/workflows/resource-metrics.yml", ci_yml)
         # Advisory from CI until hosted trend artifacts back the tightened ceilings.
         resource_metrics_caller = ci_yml.split("\n  resource-metrics:\n", 1)[1]
         self.assertIn("enforce_baselines: false", resource_metrics_caller)
         self.assertNotIn("enforce_baselines: true", resource_metrics_caller)
-        self.assertIn("Sources/*|Tests/*|ResourceMetrics.xctestplan|Scripts/run-resource-metrics.sh|Scripts/extract-xctmetrics.py", ci_yml)
+        self.assertIn("if: needs.route.outputs.resource_metrics == 'true'", resource_metrics_caller)
 
     def test_baseline_includes_calibration_metadata(self) -> None:
         baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
