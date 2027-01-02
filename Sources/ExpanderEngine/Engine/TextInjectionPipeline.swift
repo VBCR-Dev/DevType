@@ -3994,7 +3994,154 @@ public final class TextInjectionPipeline {
         )
         // #endregion
 
-        var pasteText = textToInject
+        let continueWithClipboard: (String) -> Void = { pasteText in
+            // No AX verification for password fields (often unreadable). Longer hold under SI so
+            // the user can press ⌘V if synthetic paste is dropped.
+            //
+            // §1.7: `completeBeforeRestore` releases the inject queue while our payload is still on the
+            // pasteboard for up to `secureClipboardPasteHoldTimeout`. That is deliberate — the user may
+            // need to press ⌘V themselves — and it is safe only because `PasteboardBroker` now tracks
+            // ownership: the next expansion inherits this pending restore instead of snapshotting our
+            // concealed payload as if it were the user's clipboard.
+            //
+            // A replace over a field AX can read is the exception to "no AX verification": the guard
+            // proved the selection, and nothing proved the paste. With a baseline the broker runs its
+            // hold loop (reads only, and a real answer releases the board at once), and the role it is
+            // given is the field's own so the after-mutation gate treats a combo box as the unstable
+            // node it is. Under Secure Input, or over a field that cannot be read, the call is the one
+            // it always was: the fields that need this path are the ones AX cannot read.
+            let focusedRole = focus.element.flatMap { self.environment.focusedRole($0) }
+            let replaceBaseline = replacesSelection && !underSecureInput && pasteText == textToInject
+                ? self.verifier.captureFocusedTextObservation(focus: focus).flatMap { observed in
+                    observed.target != nil && observed.value != nil && observed.selectedRange != nil ? observed : nil
+                }
+                : nil
+            self.clipboard.pasteViaClipboard(
+                text: pasteText,
+                expectedText: replaceBaseline == nil ? nil : pasteText,
+                baseline: replaceBaseline,
+                focus: focus,
+                bundleID: frontBundleID,
+                focusedRole: focusedRole,
+                leaveClipboardOnFailure: underSecureInput,
+                holdTimeoutOverride: underSecureInput ? InjectTiming.secureClipboardPasteHoldTimeout : nil,
+                completeBeforeRestore: true,
+                allowSecureInput: true,
+                // The witness below keeps judging the field for the miss window after the hold has
+                // answered; the payload stays on the board for that long, so a late paste reads the
+                // result rather than the user's restored clipboard.
+                // Two polls of slack past the window: the witness stops on its own clock at the window,
+                // and its last read can land one poll late.
+                residencyAfterHold: replaceBaseline == nil
+                    ? 0
+                    : InjectTiming.replacementMissWindow + 2 * InjectTiming.pasteDeliverySettleDelay,
+                additionalRepresentations: richRepresentations,
+                shouldContinue: shouldContinue
+            ) { result in
+                guard shouldContinue() else {
+                    // Focus moved while the operation is still the user's: the very shape a paste that
+                    // lands nowhere has. Whether it did is a question for the field, not for this gate.
+                    if let replaceBaseline, result != .notPosted, operationIsCurrent() {
+                        self.witnessReplacement(
+                            payload: textToInject, baseline: replaceBaseline, role: focusedRole,
+                            bundleID: frontBundleID, trailingKeys: keysToPress,
+                            shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
+                            completion: completion
+                        )
+                        return
+                    }
+                    self.finishAbandonedPaste(result: result, path: "secureClipboardAbandoned", completion: completion)
+                    return
+                }
+                switch result {
+                case .delivered:
+                    self.positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: effectiveCursorOffset,
+                        totalUTF16Length: totalUTF16,
+                        allowHID: true,
+                        bundleID: frontBundleID,
+                        focus: focus,
+                        shouldContinue: shouldContinue
+                    ) { _ in
+                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .succeeded,
+                            refuseContext: nil,
+                            path: "secureClipboardPaste"
+                        )
+                        completion(.succeeded)
+                    }
+
+                case .unavailable:
+                    if let replaceBaseline {
+                        self.witnessReplacement(
+                            payload: textToInject, baseline: replaceBaseline, role: focusedRole,
+                            bundleID: frontBundleID, trailingKeys: keysToPress,
+                            shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
+                            completion: completion
+                        )
+                        return
+                    }
+                    // Cmd+V posted; password fields usually cannot confirm via AX.
+                    if underSecureInput {
+                        self.notifySecureClipboardManualPaste()
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .postedUnverified,
+                            refuseContext: nil,
+                            path: "secureClipboardPaste"
+                        )
+                        completion(.postedUnverified)
+                        return
+                    }
+                    // The field could not confirm the paste, so the caret move and the trailing keys
+                    // follow the same per-app post-paste action mode as an unverified paste on the
+                    // ordinary path: an arrow or a Return must not act on a field that may never have
+                    // received the text unless the user opted in.
+                    let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(for: frontBundleID)
+                    let placesCursor = postPasteMode != .disabled
+                    let pressesTrailingKeys = postPasteMode == .cursorAndTrailingKeys
+                    self.positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: placesCursor ? effectiveCursorOffset : nil,
+                        totalUTF16Length: totalUTF16,
+                        allowHID: true,
+                        bundleID: frontBundleID,
+                        focus: focus,
+                        shouldContinue: shouldContinue
+                    ) { _ in
+                        if pressesTrailingKeys {
+                            self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                        }
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .postedUnverified,
+                            refuseContext: nil,
+                            path: "secureClipboardPaste"
+                        )
+                        completion(.postedUnverified)
+                    }
+
+                case .notPosted, .failed:
+                    // No ⌘V went out, so the broker has restored the user's clipboard and the result
+                    // — generated, and not reproducible — would be gone. Under Secure Input the
+                    // broker already leaves the payload up for a manual ⌘V; everywhere else a
+                    // replace keeps it the way a refused selection does.
+                    var copied: Bool?
+                    if replacesSelection, !underSecureInput {
+                        copied = self.keepRefusedReplacement(textToInject)
+                        DevTypeLog.inject.notice(
+                            "[Inject] replace not pasted — result copied=\(copied == true, privacy: .public)"
+                        )
+                    }
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        .failedSilent, refuseContext: nil, path: "secureClipboardPaste"
+                    )
+                    completion(.failedSilent)
+                    if let copied { self.onReplaceNotLanded?(copied) }
+                }
+            }
+        }
+
         switch deliveryRoute.backend {
         case .nothing:
             guard shouldContinue() else {
@@ -4017,192 +4164,52 @@ public final class TextInjectionPipeline {
 
         case .unicode:
             if let events = HIDKeyPoster.unicodeInsertEvents(for: textToInject) {
-                let posted = hid.postUnicodeInsert(
+                self.hid.postUnicodeInsertAsync(
                     events,
+                    keystrokeDelayMs: resolvedPolicy.keystrokeDelayMs,
                     shouldContinue: shouldContinue
-                )
-                if posted == events.count, posted > 0 {
-                    positionCursorIfNeeded(
-                        text: textToInject,
-                        cursorOffset: effectiveCursorOffset,
-                        totalUTF16Length: totalUTF16,
-                        allowHID: true,
-                        bundleID: frontBundleID,
-                        focus: focus,
-                        shouldContinue: shouldContinue
-                    ) { _ in
-                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
-                        PermissionCoordinator.shared.recordInjectOutcome(
-                            .postedUnverified,
-                            refuseContext: nil,
-                            path: "secureUnicodeInsert"
-                        )
-                        completion(.postedUnverified)
-                    }
-                    return
-                }
-                if posted > 0 {
-                    guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
-                        PermissionCoordinator.shared.recordInjectOutcome(
-                            .failedSilent,
-                            refuseContext: nil,
-                            path: "secureUnicodeInsert"
-                        )
-                        completion(.failedSilent)
+                ) { posted in
+                    if posted == events.count, posted > 0 {
+                        self.positionCursorIfNeeded(
+                            text: textToInject,
+                            cursorOffset: effectiveCursorOffset,
+                            totalUTF16Length: totalUTF16,
+                            allowHID: true,
+                            bundleID: frontBundleID,
+                            focus: focus,
+                            shouldContinue: shouldContinue
+                        ) { _ in
+                            self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                            PermissionCoordinator.shared.recordInjectOutcome(
+                                .postedUnverified,
+                                refuseContext: nil,
+                                path: "secureUnicodeInsert"
+                            )
+                            completion(.postedUnverified)
+                        }
                         return
                     }
-                    pasteText = suffix
+                    if posted > 0 {
+                        guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
+                            PermissionCoordinator.shared.recordInjectOutcome(
+                                .failedSilent,
+                                refuseContext: nil,
+                                path: "secureUnicodeInsert"
+                            )
+                            completion(.failedSilent)
+                            return
+                        }
+                        continueWithClipboard(suffix)
+                        return
+                    }
+                    continueWithClipboard(textToInject)
                 }
-            }
-
-        case .clipboard:
-            break
-        }
-
-        // No AX verification for password fields (often unreadable). Longer hold under SI so
-        // the user can press ⌘V if synthetic paste is dropped.
-        //
-        // §1.7: `completeBeforeRestore` releases the inject queue while our payload is still on the
-        // pasteboard for up to `secureClipboardPasteHoldTimeout`. That is deliberate — the user may
-        // need to press ⌘V themselves — and it is safe only because `PasteboardBroker` now tracks
-        // ownership: the next expansion inherits this pending restore instead of snapshotting our
-        // concealed payload as if it were the user's clipboard.
-        //
-        // A replace over a field AX can read is the exception to "no AX verification": the guard
-        // proved the selection, and nothing proved the paste. With a baseline the broker runs its
-        // hold loop (reads only, and a real answer releases the board at once), and the role it is
-        // given is the field's own so the after-mutation gate treats a combo box as the unstable
-        // node it is. Under Secure Input, or over a field that cannot be read, the call is the one
-        // it always was: the fields that need this path are the ones AX cannot read.
-        let focusedRole = focus.element.flatMap { environment.focusedRole($0) }
-        let replaceBaseline = replacesSelection && !underSecureInput && pasteText == textToInject
-            ? verifier.captureFocusedTextObservation(focus: focus).flatMap { observed in
-                observed.target != nil && observed.value != nil && observed.selectedRange != nil ? observed : nil
-            }
-            : nil
-        clipboard.pasteViaClipboard(
-            text: pasteText,
-            expectedText: replaceBaseline == nil ? nil : pasteText,
-            baseline: replaceBaseline,
-            focus: focus,
-            bundleID: frontBundleID,
-            focusedRole: focusedRole,
-            leaveClipboardOnFailure: underSecureInput,
-            holdTimeoutOverride: underSecureInput ? InjectTiming.secureClipboardPasteHoldTimeout : nil,
-            completeBeforeRestore: true,
-            allowSecureInput: true,
-            // The witness below keeps judging the field for the miss window after the hold has
-            // answered; the payload stays on the board for that long, so a late paste reads the
-            // result rather than the user's restored clipboard.
-            // Two polls of slack past the window: the witness stops on its own clock at the window,
-            // and its last read can land one poll late.
-            residencyAfterHold: replaceBaseline == nil
-                ? 0
-                : InjectTiming.replacementMissWindow + 2 * InjectTiming.pasteDeliverySettleDelay,
-            additionalRepresentations: richRepresentations,
-            shouldContinue: shouldContinue
-        ) { result in
-            guard shouldContinue() else {
-                // Focus moved while the operation is still the user's: the very shape a paste that
-                // lands nowhere has. Whether it did is a question for the field, not for this gate.
-                if let replaceBaseline, result != .notPosted, operationIsCurrent() {
-                    self.witnessReplacement(
-                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
-                        bundleID: frontBundleID, trailingKeys: keysToPress,
-                        shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
-                        completion: completion
-                    )
-                    return
-                }
-                self.finishAbandonedPaste(result: result, path: "secureClipboardAbandoned", completion: completion)
                 return
             }
-            switch result {
-            case .delivered:
-                self.positionCursorIfNeeded(
-                    text: textToInject,
-                    cursorOffset: effectiveCursorOffset,
-                    totalUTF16Length: totalUTF16,
-                    allowHID: true,
-                    bundleID: frontBundleID,
-                    focus: focus,
-                    shouldContinue: shouldContinue
-                ) { _ in
-                    self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
-                    PermissionCoordinator.shared.recordInjectOutcome(
-                        .succeeded,
-                        refuseContext: nil,
-                        path: "secureClipboardPaste"
-                    )
-                    completion(.succeeded)
-                }
+            continueWithClipboard(textToInject)
 
-            case .unavailable:
-                if let replaceBaseline {
-                    self.witnessReplacement(
-                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
-                        bundleID: frontBundleID, trailingKeys: keysToPress,
-                        shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
-                        completion: completion
-                    )
-                    return
-                }
-                // Cmd+V posted; password fields usually cannot confirm via AX.
-                if underSecureInput {
-                    self.notifySecureClipboardManualPaste()
-                    PermissionCoordinator.shared.recordInjectOutcome(
-                        .postedUnverified,
-                        refuseContext: nil,
-                        path: "secureClipboardPaste"
-                    )
-                    completion(.postedUnverified)
-                    return
-                }
-                // The field could not confirm the paste, so the caret move and the trailing keys
-                // follow the same per-app post-paste action mode as an unverified paste on the
-                // ordinary path: an arrow or a Return must not act on a field that may never have
-                // received the text unless the user opted in.
-                let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(for: frontBundleID)
-                let placesCursor = postPasteMode != .disabled
-                let pressesTrailingKeys = postPasteMode == .cursorAndTrailingKeys
-                self.positionCursorIfNeeded(
-                    text: textToInject,
-                    cursorOffset: placesCursor ? effectiveCursorOffset : nil,
-                    totalUTF16Length: totalUTF16,
-                    allowHID: true,
-                    bundleID: frontBundleID,
-                    focus: focus,
-                    shouldContinue: shouldContinue
-                ) { _ in
-                    if pressesTrailingKeys {
-                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
-                    }
-                    PermissionCoordinator.shared.recordInjectOutcome(
-                        .postedUnverified,
-                        refuseContext: nil,
-                        path: "secureClipboardPaste"
-                    )
-                    completion(.postedUnverified)
-                }
-
-            case .notPosted, .failed:
-                // No ⌘V went out, so the broker has restored the user's clipboard and the result
-                // — generated, and not reproducible — would be gone. Under Secure Input the
-                // broker already leaves the payload up for a manual ⌘V; everywhere else a
-                // replace keeps it the way a refused selection does.
-                var copied: Bool?
-                if replacesSelection, !underSecureInput {
-                    copied = self.keepRefusedReplacement(textToInject)
-                    DevTypeLog.inject.notice(
-                        "[Inject] replace not pasted — result copied=\(copied == true, privacy: .public)"
-                    )
-                }
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    .failedSilent, refuseContext: nil, path: "secureClipboardPaste"
-                )
-                completion(.failedSilent)
-                if let copied { self.onReplaceNotLanded?(copied) }
-            }
+        case .clipboard:
+            continueWithClipboard(textToInject)
         }
     }
 
