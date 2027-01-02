@@ -490,6 +490,15 @@ extension AppDelegate {
         menu.addItem(conflictsItem)
         conflictsToggleMenuItem = conflictsItem
 
+        let proactiveItem = item(
+            loc.s("menu.proactiveCompletion.toggle"),
+            "sparkles",
+            #selector(toggleProactiveCompletion(_:))
+        )
+        proactiveItem.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
+        menu.addItem(proactiveItem)
+        proactiveCompletionToggleMenuItem = proactiveItem
+
         menu.addItem(NSMenuItem.separator())
 
         // Muting the frontmost app is contextual, so it stays in the menu bar.
@@ -613,6 +622,7 @@ extension AppDelegate {
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
+        proactiveCompletionToggleMenuItem?.state = AIPreferences.isProactiveCompletionEnabled ? .on : .off
         refreshMuteFrontmostMenuItem()
         refreshCheckForUpdatesMenuItem()
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
@@ -1090,6 +1100,22 @@ extension AppDelegate {
             "[App] trigger conflict warnings \(SnippetStore.isConflictDetectionEnabled ? "enabled" : "disabled", privacy: .public) from status menu"
         )
         rebuildMenu()
+    }
+
+    /// Toggles pause-debounced proactive inline completions from the status bar menu.
+    /// Turning it off immediately cancels any pending timer and dismisses any visible chip.
+    @objc func toggleProactiveCompletion(_ sender: NSMenuItem?) {
+        let newValue = !AIPreferences.isProactiveCompletionEnabled
+        AIPreferences.isProactiveCompletionEnabled = newValue
+        DevTypeLog.app.info(
+            "[App] proactive completions \(newValue ? "enabled" : "disabled", privacy: .public) from status menu"
+        )
+        if !newValue {
+            cancelProactiveCompletionForDisable()
+        }
+        proactiveCompletionToggleMenuItem?.state = newValue ? .on : .off
+        rebuildMenu()
+        refreshPreferencesAIPane()
     }
 
     @objc private func diagnoseSecureInput(_ sender: NSMenuItem) {

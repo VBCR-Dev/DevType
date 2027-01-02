@@ -82,12 +82,13 @@ final class AISnippetsPreferencesTests: XCTestCase {
         pane.reload()
 
         let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
-        XCTAssertEqual(cards.count, 6, "AI pane should present six focused GlassCardView cards")
+        XCTAssertEqual(cards.count, 7, "AI pane should present seven focused GlassCardView cards")
         XCTAssertEqual(
             cards.map { $0.accessibilityLabel() ?? "" },
             [
                 loc.s("prefs.ai.enable.card"),
                 loc.s("prefs.ai.hotkey"),
+                loc.s("prefs.ai.proactive.card"),
                 loc.s("prefs.ai.behavior"),
                 loc.s("prefs.ai.writingMemory.card"),
                 loc.s("prefs.ai.outputModes"),
@@ -103,6 +104,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
                 loc.s("prefs.ai.enable"),
                 loc.s("prefs.ai.cloud.consent"),
                 loc.s("prefs.ai.typedTriggers"),
+                loc.s("prefs.ai.proactive.enable"),
                 loc.s("prefs.ai.removeMarkdown"),
                 loc.s("prefs.ai.semanticRouting"),
                 loc.s("prefs.ai.tagSuggestions"),
@@ -343,7 +345,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
         pane.reload()
 
         let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
-        XCTAssertEqual(cards.count, 6, "Default AI pane should unlock all 6 cards across macOS 14+")
+        XCTAssertEqual(cards.count, 7, "Default AI pane should unlock all 7 cards across macOS 14+")
 
         let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
         let providerPopup = try XCTUnwrap(popups.first { $0.accessibilityLabel() == loc.s("prefs.ai.provider") })

@@ -5,8 +5,16 @@ import Foundation
 extension AppDelegate {
     /// Wires `EventTapEngine.shared` to `ProactiveCompletionCoordinator` so pause-debounced
     /// proactive completions stay completely off `TapRunLoopThread` and never steal focus.
-    func wireProactiveCompletion() {
-        let coordinator = ProactiveCompletionCoordinator()
+    func wireProactiveCompletion(
+        repetitionDetector: TypedRepetitionDetector = .shared,
+        isRepetitionActive: @escaping @Sendable () -> Bool = { TypedRepetitionPreferences.isActive }
+    ) {
+        let coordinator = ProactiveCompletionCoordinator(
+            repetitionHintsProvider: {
+                guard isRepetitionActive() else { return [] }
+                return repetitionDetector.recentConfirmedPhrases
+            }
+        )
         coordinator.onDeliver = { [weak self] payload in
             self?.injectProactiveCompletion(payload)
         }
@@ -21,6 +29,13 @@ extension AppDelegate {
         EventTapEngine.shared.onProactiveCompletionCancelled = { [weak coordinator] reason in
             coordinator?.handleCancelled(reason)
         }
+    }
+
+    /// Cancels any pending pause-debounce timer and dismisses any visible completion chip
+    /// immediately when proactive completion is disabled from Preferences or the status menu.
+    func cancelProactiveCompletionForDisable() {
+        EventTapEngine.shared.proactiveCompletionScheduler.cancel(reason: .disabled)
+        proactiveCompletionCoordinator?.handleCancelled(.disabled)
     }
 
     /// Delivers an accepted proactive completion chunk through `TextInjectionPipeline.shared.inject`

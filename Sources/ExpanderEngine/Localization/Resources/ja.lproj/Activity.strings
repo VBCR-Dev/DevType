@@ -41,6 +41,7 @@
 "menu.restartEngine" = "展開に失敗 — エンジンを再起動";
 "menu.hotkeys.toggle" = "キーボードショートカット";
 "menu.conflicts.toggle" = "トリガー競合の警告";
+"menu.proactiveCompletion.toggle" = "プロアクティブ補完";
 "menu.mute.front" = "最前面のアプリをミュート";
 "menu.mute.front.named" = "%@ をミュート";
 "menu.unmute.front" = "最前面のアプリのミュートを解除";

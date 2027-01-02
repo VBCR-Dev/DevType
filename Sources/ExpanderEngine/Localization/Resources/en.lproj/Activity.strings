@@ -41,6 +41,7 @@
 "menu.restartEngine" = "Expansion Failed — Restart Engine";
 "menu.hotkeys.toggle" = "Keyboard Shortcuts";
 "menu.conflicts.toggle" = "Trigger Conflict Warnings";
+"menu.proactiveCompletion.toggle" = "Proactive Completions";
 "menu.mute.front" = "Mute Frontmost App";
 "menu.mute.front.named" = "Mute %@";
 "menu.unmute.front" = "Unmute Frontmost App";
