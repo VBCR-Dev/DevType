@@ -109,7 +109,9 @@
 "alert.import.note.externalImageCleared.other" = "안전을 위해 외부 이미지 참조 %d개를 지웠습니다.";
 "alert.import.note.dynamicPlaceholder.other" = "스니펫 %d개의 동적 자리 표시자를 리터럴 텍스트로 가져왔습니다.";
 "alert.import.note.mutedAppsRestored.other" = "음소거된 앱 %d개를 복원했습니다.";
+"alert.import.note.mutedAppsUnreadable" = "패키지의 음소거된 앱 목록(muted-apps.json)을 읽을 수 없어 가져오지 않았습니다.";
 "alert.import.note.preferencesRestored" = "휴대용 환경설정을 복원했습니다.";
+"alert.import.note.preferencesUnreadable" = "패키지의 휴대용 환경설정(preferences.json)을 읽을 수 없어 가져오지 않았습니다.";
 "alert.import.note.sidecarsSkipped" = "선택하지 않은 패키지 설정은 건너뛰었으며 로컬 설정은 변경되지 않았습니다.";
 "alert.import.note.encryptedSyncVaultNotRestored" = "암호화된 비밀 보관함(secrets.syncvault)은 복원되지 않았습니다. 비밀 스니펫을 복원하려면 패키지를 연결하거나 보관함 잠금을 별도로 해제하세요.";
 "alert.import.note.injectionPoliciesRestored" = "앱별 입력 방식 규칙을 패키지의 규칙으로 바꿨습니다.";
