@@ -1089,7 +1089,7 @@
         "VoiceStreamingBenchmarkTests",
         "VoiceSynthesisBenchmarkTests"
       ],
-      "reportSha256": "fe95c289440da6678cae9cd7eb51d41b88038bd6260ee7f7c3ec4c369b6c61e4",
+      "reportSha256": "b23018dde155408725ade64f77f9fce1ad65ed9442b0300430105e5a5af2d6f3",
       "recordedAt": "2026-12-24T20:38:39.526263Z"
     },
     "liveGuiBaseline": {
