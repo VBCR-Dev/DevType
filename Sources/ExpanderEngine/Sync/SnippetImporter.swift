@@ -150,7 +150,9 @@ public enum SnippetImporter {
         case dynamicPlaceholderNotAdapted(Int)
         case executableSnippetsRequireApproval(Int)
         case mutedAppsRestored(Int)
+        case mutedAppsUnreadable
         case preferencesRestored
+        case preferencesUnreadable
         case sidecarsSkipped
         case encryptedSyncVaultNotRestored
         case injectionPoliciesRestored
@@ -194,8 +196,12 @@ public enum SnippetImporter {
                 return loc.p("alert.import.note.executableReview", count: count, count)
             case .mutedAppsRestored(let count):
                 return loc.p("alert.import.note.mutedAppsRestored", count: count, count)
+            case .mutedAppsUnreadable:
+                return loc.s("alert.import.note.mutedAppsUnreadable")
             case .preferencesRestored:
                 return loc.s("alert.import.note.preferencesRestored")
+            case .preferencesUnreadable:
+                return loc.s("alert.import.note.preferencesUnreadable")
             case .sidecarsSkipped:
                 return loc.s("alert.import.note.sidecarsSkipped")
             case .injectionPoliciesRestored:
@@ -1880,7 +1886,9 @@ public enum SnippetImporter {
         var dynamicPlaceholder = 0
         var executableReview = 0
         var mutedAppsRestored = 0
+        var mutedAppsUnreadable = false
         var preferencesRestored = false
+        var preferencesUnreadable = false
         var sidecarsSkipped = false
         var encryptedSyncVaultNotRestored = false
         var injectionPoliciesRestored = false
@@ -1907,7 +1915,9 @@ public enum SnippetImporter {
             case .dynamicPlaceholderNotAdapted(let n): dynamicPlaceholder += n
             case .executableSnippetsRequireApproval(let n): executableReview += n
             case .mutedAppsRestored(let n): mutedAppsRestored += n
+            case .mutedAppsUnreadable: mutedAppsUnreadable = true
             case .preferencesRestored: preferencesRestored = true
+            case .preferencesUnreadable: preferencesUnreadable = true
             case .sidecarsSkipped: sidecarsSkipped = true
             case .encryptedSyncVaultNotRestored: encryptedSyncVaultNotRestored = true
             case .injectionPoliciesRestored: injectionPoliciesRestored = true
@@ -1935,7 +1945,9 @@ public enum SnippetImporter {
         if dynamicPlaceholder > 0 { aggregated.append(.dynamicPlaceholderNotAdapted(dynamicPlaceholder)) }
         if executableReview > 0 { aggregated.append(.executableSnippetsRequireApproval(executableReview)) }
         if mutedAppsRestored > 0 { aggregated.append(.mutedAppsRestored(mutedAppsRestored)) }
+        if mutedAppsUnreadable { aggregated.append(.mutedAppsUnreadable) }
         if preferencesRestored { aggregated.append(.preferencesRestored) }
+        if preferencesUnreadable { aggregated.append(.preferencesUnreadable) }
         if sidecarsSkipped { aggregated.append(.sidecarsSkipped) }
         if encryptedSyncVaultNotRestored { aggregated.append(.encryptedSyncVaultNotRestored) }
         if injectionPoliciesRestored { aggregated.append(.injectionPoliciesRestored) }
@@ -2166,7 +2178,9 @@ public enum SnippetImporter {
                  .imageMatchImported,
                  .appScopePreserved,
                  .mutedAppsRestored,
+                 .mutedAppsUnreadable,
                  .preferencesRestored,
+                 .preferencesUnreadable,
                  .sidecarsSkipped,
                  .encryptedSyncVaultNotRestored,
                  .injectionPoliciesRestored,
@@ -2427,6 +2441,12 @@ public enum SnippetImporter {
             let hasEncryptedSyncVault = result.encryptedSyncVault != nil
             if hasEncryptedSyncVault {
                 notes.append(.encryptedSyncVaultNotRestored)
+            }
+            if result.mutedAppsUnreadable {
+                notes.append(.mutedAppsUnreadable)
+            }
+            if result.preferencesUnreadable {
+                notes.append(.preferencesUnreadable)
             }
             if result.injectionPoliciesUnreadable {
                 notes.append(.injectionPoliciesUnreadable)

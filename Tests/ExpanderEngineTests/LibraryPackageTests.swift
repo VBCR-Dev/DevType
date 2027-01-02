@@ -2598,4 +2598,248 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(importedZip.mutedApps, mutedApps)
         XCTAssertEqual(importedZip.injectionPolicies?.appPolicies["com.example.IDE"]?.backend, .unicode)
     }
+
+    func testUnreadableAndOversizedMutedAppsAndPreferencesSidecarsReportedAsNotes() throws {
+        let validGroups = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "Hello")
+            ])
+        ]
+        let snippetsData = try SnippetStore.exportLibraryData(groups: validGroups)
+        let malformedData = Data("{not json".utf8)
+        let futureMutedData = Data(#"{"mode": "futureMode", "bundleIDs": ["com.example.App"]}"#.utf8)
+        let futurePrefsData = Data(#"{"schemaVersion": 99, "updatedAt": "2027-01-01T00:00:00Z"}"#.utf8)
+        let oversizedData = Data(repeating: UInt8(ascii: " "), count: LibraryPackage.maxSidecarBytes + 1)
+
+        // 1. Directory `.devtype` package: malformed, newer-schema, and oversized sidecars.
+        let pkgURL = root.appendingPathComponent("BadSidecars.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(from: validGroups, to: pkgURL)
+        let mutedURL = LibraryPackage.mutedAppsFileURL(in: pkgURL)
+        let prefsURL = LibraryPackage.preferencesFileURL(in: pkgURL)
+
+        let directoryPayloads: [(String, Data, Data)] = [
+            ("malformed", malformedData, malformedData),
+            ("newer-schema", futureMutedData, futurePrefsData),
+            ("oversized", oversizedData, oversizedData)
+        ]
+        for (label, mutedPayload, prefsPayload) in directoryPayloads {
+            try mutedPayload.write(to: mutedURL)
+            try prefsPayload.write(to: prefsURL)
+
+            let plan = try SnippetImporter.prepareImport(from: pkgURL)
+            XCTAssertEqual(plan.snippetCount, 1, "directory \(label): valid snippets must still import")
+            XCTAssertNil(plan.mutedApps, "directory \(label): unreadable muted-apps must be nil")
+            XCTAssertNil(plan.preferences, "directory \(label): unreadable preferences must be nil")
+            XCTAssertTrue(
+                plan.notes.contains(.mutedAppsUnreadable),
+                "directory \(label): expected .mutedAppsUnreadable note"
+            )
+            XCTAssertTrue(
+                plan.notes.contains(.preferencesUnreadable),
+                "directory \(label): expected .preferencesUnreadable note"
+            )
+            XCTAssertEqual(
+                SnippetImporter.warningNoteItemCount(in: plan.notes),
+                0,
+                "directory \(label): sidecar notes must not alter warningNoteItemCount"
+            )
+        }
+
+        // 2. `.devtype.zip` archive: malformed, newer-schema, and oversized sidecars.
+        var lastZipURL = root.appendingPathComponent("BadSidecars-last.devtype.zip")
+        for (label, mutedPayload, prefsPayload) in directoryPayloads {
+            let zipURL = root.appendingPathComponent("BadSidecars-\(label).devtype.zip")
+            let zipData = try InMemoryZipWriter.writeArchive(entries: [
+                InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: true),
+                InMemoryZipWriter.Entry(name: LibraryPackage.mutedAppsFileName, data: mutedPayload, compress: true),
+                InMemoryZipWriter.Entry(name: LibraryPackage.preferencesFileName, data: prefsPayload, compress: true)
+            ])
+            try zipData.write(to: zipURL)
+            lastZipURL = zipURL
+
+            let plan = try SnippetImporter.prepareImport(from: zipURL)
+            XCTAssertEqual(plan.snippetCount, 1, "zip \(label): valid snippets must still import")
+            XCTAssertNil(plan.mutedApps, "zip \(label): unreadable muted-apps must be nil")
+            XCTAssertNil(plan.preferences, "zip \(label): unreadable preferences must be nil")
+            XCTAssertTrue(
+                plan.notes.contains(.mutedAppsUnreadable),
+                "zip \(label): expected .mutedAppsUnreadable note"
+            )
+            XCTAssertTrue(
+                plan.notes.contains(.preferencesUnreadable),
+                "zip \(label): expected .preferencesUnreadable note"
+            )
+            XCTAssertEqual(
+                SnippetImporter.warningNoteItemCount(in: plan.notes),
+                0,
+                "zip \(label): sidecar notes must not alter warningNoteItemCount"
+            )
+        }
+
+        // 3. Batch note aggregation deduplicates the new notes without altering warning counts.
+        let batchPlan = try SnippetImporter.prepareImport(from: [pkgURL, lastZipURL])
+        XCTAssertEqual(batchPlan.notes.filter { $0 == .mutedAppsUnreadable }.count, 1)
+        XCTAssertEqual(batchPlan.notes.filter { $0 == .preferencesUnreadable }.count, 1)
+        XCTAssertEqual(SnippetImporter.warningNoteItemCount(in: batchPlan.notes), 0)
+
+        // 4. Localized descriptions exist in every supported language.
+        let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
+        defer {
+            if let savedLanguage {
+                UserDefaults.standard.set(savedLanguage, forKey: LocalizationManager.deviceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
+            }
+        }
+        for language in AppLanguage.concreteCases {
+            let loc = LocalizationManager()
+            loc.language = language
+            let mutedText = SnippetImporter.ImportNote.mutedAppsUnreadable.localizedDescription(using: loc)
+            let prefsText = SnippetImporter.ImportNote.preferencesUnreadable.localizedDescription(using: loc)
+            XCTAssertTrue(mutedText.contains("muted-apps.json"), "\(language.rawValue) mutedAppsUnreadable missing filename")
+            XCTAssertTrue(prefsText.contains("preferences.json"), "\(language.rawValue) preferencesUnreadable missing filename")
+            XCTAssertFalse(mutedText.contains("alert.import.note"), "\(language.rawValue) mutedAppsUnreadable missing localization")
+            XCTAssertFalse(prefsText.contains("alert.import.note"), "\(language.rawValue) preferencesUnreadable missing localization")
+        }
+    }
+
+    func testImportPackageZipRejectsDuplicateNormalizedMemberPaths() throws {
+        let snippetsData = try SnippetStore.exportLibraryData(groups: [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Hi", triggerKeyword: ":hi", replacementText: "Hello")
+            ])
+        ])
+        let mutedA = Data(#"["com.example.A"]"#.utf8)
+        let mutedB = Data(#"["com.example.B"]"#.utf8)
+
+        let cases: [(String, [InMemoryZipWriter.Entry])] = [
+            ("exact-duplicate", [
+                InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: false),
+                InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: false)
+            ]),
+            ("wrapped-and-root-collision", [
+                InMemoryZipWriter.Entry(name: "Export.devtype/\(LibraryPackage.snippetsFileName)", data: snippetsData, compress: false),
+                InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: false)
+            ]),
+            ("two-wrappers-collision", [
+                InMemoryZipWriter.Entry(name: "A.devtype/\(LibraryPackage.snippetsFileName)", data: snippetsData, compress: false),
+                InMemoryZipWriter.Entry(name: "A.devtype/\(LibraryPackage.mutedAppsFileName)", data: mutedA, compress: false),
+                InMemoryZipWriter.Entry(name: "B.devtype/\(LibraryPackage.mutedAppsFileName)", data: mutedB, compress: false)
+            ])
+        ]
+
+        for (label, entries) in cases {
+            let zipURL = root.appendingPathComponent("Duplicate-\(label).devtype.zip")
+            try InMemoryZipWriter.writeArchive(entries: entries).write(to: zipURL)
+            XCTAssertThrowsError(try DevTypeJSONImporter.importPackageZip(zipURL), "case \(label) must reject colliding ZIP paths") { error in
+                XCTAssertEqual(error as? SnippetImporter.ImportError, .unsafeArchiveEntry)
+            }
+        }
+    }
+
+    func testImportPackageZipRejectsOversizedSecretSyncVault() throws {
+        let snippetsData = try SnippetStore.exportLibraryData(groups: [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Hi", triggerKeyword: ":hi", replacementText: "Hello")
+            ])
+        ])
+        let vaultData = Data(repeating: 0xAB, count: 32)
+        let zipURL = root.appendingPathComponent("OversizedVault.devtype.zip")
+        let zipData = try InMemoryZipWriter.writeArchive(entries: [
+            InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: true),
+            InMemoryZipWriter.Entry(name: LibraryPackage.secretSyncVaultFileName, data: vaultData, compress: false)
+        ])
+        try zipData.write(to: zipURL)
+
+        let imageStore = ImageAttachmentStore(directory: try makeSubdir("oversized-vault-img"))
+        XCTAssertThrowsError(
+            try DevTypeJSONImporter.importPackageZip(
+                zipURL,
+                imageStore: imageStore,
+                budget: SnippetImporter.ResourceBudget(limits: .production),
+                stageAttachments: false,
+                maxVaultBytes: 16
+            )
+        ) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+
+        let withinLimit = try DevTypeJSONImporter.importPackageZip(
+            zipURL,
+            imageStore: imageStore,
+            budget: SnippetImporter.ResourceBudget(limits: .production),
+            stageAttachments: false,
+            maxVaultBytes: 64
+        )
+        XCTAssertEqual(withinLimit.encryptedSyncVault, vaultData)
+    }
+
+    func testPackageImportEmitsPerSnippetDiagnosticsForDirectoryAndZip() throws {
+        let validSnippet = SnippetModel(title: "Valid", triggerKeyword: ":ok", replacementText: "Hello")
+        let inlineSecret = SnippetModel(
+            title: "Inline Secret",
+            triggerKeyword: ":sec",
+            replacementText: "super-sensitive-value",
+            isSecret: true
+        )
+        let emptyTrigger = SnippetModel(title: "No Trigger", triggerKeyword: "   ", replacementText: "Body")
+        let oversized = SnippetModel(
+            title: "Huge",
+            triggerKeyword: ":huge",
+            replacementText: String(repeating: "x", count: SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 1)
+        )
+        let topLevelSecret = SecretModel(title: "Top Secret")
+
+        let document = SnippetDocument(
+            groups: [SnippetGroup(name: "Work", snippets: [validSnippet, inlineSecret, emptyTrigger, oversized])],
+            secrets: [topLevelSecret]
+        )
+        let snippetsData = try JSONEncoder().encode(document)
+
+        // 1. Directory `.devtype` package
+        let pkgURL = root.appendingPathComponent("Diagnostics.devtype", isDirectory: true)
+        try LibraryPackage.ensurePackageStructure(at: pkgURL)
+        try snippetsData.write(to: LibraryPackage.snippetsFileURL(in: pkgURL))
+
+        // 2. `.devtype.zip` archive
+        let zipURL = root.appendingPathComponent("Diagnostics.devtype.zip")
+        try InMemoryZipWriter.writeArchive(entries: [
+            InMemoryZipWriter.Entry(name: LibraryPackage.snippetsFileName, data: snippetsData, compress: true)
+        ]).write(to: zipURL)
+
+        for (label, url) in [("directory", pkgURL), ("zip", zipURL)] {
+            let plan = try SnippetImporter.prepareImport(from: url)
+            XCTAssertEqual(plan.snippetCount, 1, "\(label): only valid snippet should import")
+            XCTAssertTrue(plan.notes.contains(.secretSnippetSkipped(2)), "\(label): expected 2 skipped secrets")
+            XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)), "\(label): expected 1 missing trigger")
+            XCTAssertTrue(plan.notes.contains(.oversizedItemSkipped(1)), "\(label): expected 1 oversized item")
+
+            let secretDiagnostics = plan.diagnostics.filter { $0.reason == .secretSnippetSkipped }
+            XCTAssertEqual(secretDiagnostics.count, 2, "\(label): expected 2 secret diagnostics")
+            XCTAssertTrue(secretDiagnostics.allSatisfy { $0.severity == .skipped && $0.trigger.isEmpty })
+            XCTAssertEqual(Set(secretDiagnostics.map(\.title)), ["Top Secret", "Inline Secret"])
+
+            XCTAssertTrue(plan.diagnostics.contains {
+                $0.severity == .skipped
+                    && $0.reason == .missingTrigger
+                    && $0.trigger.isEmpty
+                    && $0.title == "No Trigger"
+                    && $0.groupName == "Work"
+            }, "\(label): expected .missingTrigger diagnostic")
+
+            XCTAssertTrue(plan.diagnostics.contains {
+                $0.severity == .skipped
+                    && $0.reason == .oversizedItem
+                    && $0.trigger == ":huge"
+                    && $0.title == "Huge"
+                    && $0.groupName == "Work"
+            }, "\(label): expected .oversizedItem diagnostic")
+
+            XCTAssertEqual(
+                SnippetImporter.warningNoteItemCount(in: plan.notes),
+                SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics),
+                "\(label): warning note count must match diagnostic count"
+            )
+        }
+    }
 }

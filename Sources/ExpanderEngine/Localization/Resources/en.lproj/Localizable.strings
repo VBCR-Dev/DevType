@@ -133,7 +133,9 @@
 "alert.import.note.dynamicPlaceholder.other" = "%d snippets contain dynamic placeholders imported as literal text.";
 "alert.import.note.mutedAppsRestored.one" = "%d muted app was restored.";
 "alert.import.note.mutedAppsRestored.other" = "%d muted apps were restored.";
+"alert.import.note.mutedAppsUnreadable" = "The package's muted apps list (muted-apps.json) could not be read and was not imported.";
 "alert.import.note.preferencesRestored" = "Portable preferences were restored.";
+"alert.import.note.preferencesUnreadable" = "The package's portable preferences (preferences.json) could not be read and were not imported.";
 "alert.import.note.sidecarsSkipped" = "Unselected package settings were skipped; your local settings were left unchanged.";
 "alert.import.note.encryptedSyncVaultNotRestored" = "Encrypted secret vault (secrets.syncvault) was not restored. Link the package or unlock your vault separately to restore secrets.";
 "alert.import.note.injectionPoliciesRestored" = "Per-app delivery rules were replaced with the package's rules.";

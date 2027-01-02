@@ -107,7 +107,9 @@
 "alert.import.note.externalImageCleared.other" = "安全のため %d 件の外部画像参照をクリアしました。";
 "alert.import.note.dynamicPlaceholder.other" = "%d 件のスニペットに含まれる動的プレースホルダーはリテラルテキストとしてインポートされました。";
 "alert.import.note.mutedAppsRestored.other" = "%d 件のミュート中のアプリを復元しました。";
+"alert.import.note.mutedAppsUnreadable" = "パッケージのミュート中のアプリ一覧 (muted-apps.json) を読み取れなかったため、インポートしませんでした。";
 "alert.import.note.preferencesRestored" = "ポータブル設定を復元しました。";
+"alert.import.note.preferencesUnreadable" = "パッケージのポータブル設定 (preferences.json) を読み取れなかったため、インポートしませんでした。";
 "alert.import.note.sidecarsSkipped" = "選択されなかったパッケージ設定はスキップされ、ローカル設定はそのまま保持されました。";
 "alert.import.note.encryptedSyncVaultNotRestored" = "暗号化されたシークレットボールト (secrets.syncvault) は復元されませんでした。シークレットを復元するには、パッケージをリンクするかボールトのロックを個別に解除してください。";
 "alert.import.note.injectionPoliciesRestored" = "アプリ別の入力方式ルールをパッケージのルールに置き換えました。";

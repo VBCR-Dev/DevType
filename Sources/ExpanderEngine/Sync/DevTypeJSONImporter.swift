@@ -185,7 +185,13 @@ public enum DevTypeJSONImporter {
         public var sourcePath: String
         public var mutedApps: [String]?
         public var mutedAppsFilterMode: AppMuteFilterMode?
+        /// True when the package carried `muted-apps.json` but it could not be decoded
+        /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
+        public var mutedAppsUnreadable: Bool
         public var preferences: SyncedPreferencesSnapshot?
+        /// True when the package carried `preferences.json` but it could not be decoded
+        /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
+        public var preferencesUnreadable: Bool
         public var injectionPolicies: AppInjectionPolicySnapshot?
         /// True when the package carried `injection-policies.json` but it could not be decoded
         /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
@@ -229,7 +235,8 @@ public enum DevTypeJSONImporter {
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
-        stageAttachments: Bool
+        stageAttachments: Bool,
+        maxVaultBytes: Int = SecretSyncVault.maximumVaultBytes
     ) throws -> PackageImportResult {
         let document: SnippetDocument
         if LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL) {
@@ -248,41 +255,45 @@ public enum DevTypeJSONImporter {
 
         let mutedApps: [String]?
         let mutedAppsFilterMode: AppMuteFilterMode?
+        let mutedAppsUnreadable: Bool
         let mutedURL = LibraryPackage.mutedAppsFileURL(in: packageURL)
         if FileManager.default.fileExists(atPath: mutedURL.path) {
             try budget.registerFile(mutedURL)
-            let data = try readBoundedPackageMember(
+            if let data = try readOptionalBoundedSidecar(
                 at: mutedURL,
-                maxBytes: LibraryPackage.maxSidecarBytes,
-                sourcePath: packageURL.path
-            )
-            try budget.consumeBytes(data.count, from: mutedURL)
-            if let snapshot = try? AppMuteStore.decodeSnapshot(from: data) {
-                mutedApps = snapshot.bundleIDs
-                mutedAppsFilterMode = snapshot.mode
+                maxBytes: LibraryPackage.maxSidecarBytes
+            ) {
+                try budget.consumeBytes(data.count, from: mutedURL)
+                (mutedApps, mutedAppsFilterMode, mutedAppsUnreadable) = decodeMutedApps(data)
             } else {
                 mutedApps = nil
                 mutedAppsFilterMode = nil
+                mutedAppsUnreadable = true
             }
         } else {
             mutedApps = nil
             mutedAppsFilterMode = nil
+            mutedAppsUnreadable = false
         }
 
         let preferences: SyncedPreferencesSnapshot?
+        let preferencesUnreadable: Bool
         let prefsURL = LibraryPackage.preferencesFileURL(in: packageURL)
         if FileManager.default.fileExists(atPath: prefsURL.path) {
             try budget.registerFile(prefsURL)
-            let data = try readBoundedPackageMember(
+            if let data = try readOptionalBoundedSidecar(
                 at: prefsURL,
-                maxBytes: LibraryPackage.maxSidecarBytes,
-                sourcePath: packageURL.path
-            )
-            try budget.consumeBytes(data.count, from: prefsURL)
-            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: data))
-                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data))
+                maxBytes: LibraryPackage.maxSidecarBytes
+            ) {
+                try budget.consumeBytes(data.count, from: prefsURL)
+                (preferences, preferencesUnreadable) = decodePreferences(data)
+            } else {
+                preferences = nil
+                preferencesUnreadable = true
+            }
         } else {
             preferences = nil
+            preferencesUnreadable = false
         }
 
         let injectionPolicies: AppInjectionPolicySnapshot?
@@ -325,7 +336,7 @@ public enum DevTypeJSONImporter {
             try budget.registerFile(vaultURL)
             let data = try readBoundedPackageMember(
                 at: vaultURL,
-                maxBytes: SecretSyncVault.maximumVaultBytes,
+                maxBytes: maxVaultBytes,
                 sourcePath: packageURL.path
             )
             try budget.consumeBytes(data.count, from: vaultURL)
@@ -341,7 +352,9 @@ public enum DevTypeJSONImporter {
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
             mutedAppsFilterMode: mutedAppsFilterMode,
+            mutedAppsUnreadable: mutedAppsUnreadable,
             preferences: preferences,
+            preferencesUnreadable: preferencesUnreadable,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             appRules: appRules,
@@ -396,7 +409,8 @@ public enum DevTypeJSONImporter {
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
-        stageAttachments: Bool
+        stageAttachments: Bool,
+        maxVaultBytes: Int = SecretSyncVault.maximumVaultBytes
     ) throws -> PackageImportResult {
         try budget.registerFile(zipURL)
         let archiveData = try readBoundedPackageMember(
@@ -415,6 +429,9 @@ public enum DevTypeJSONImporter {
         var entriesByMemberPath: [String: Data] = [:]
         for entry in entries where !isIgnoredArchiveEntry(entry.name) {
             if let normalized = normalizedPackageMemberPath(entry.name) {
+                guard entriesByMemberPath[normalized] == nil else {
+                    throw SnippetImporter.ImportError.unsafeArchiveEntry
+                }
                 entriesByMemberPath[normalized] = entry.data
             }
         }
@@ -434,27 +451,33 @@ public enum DevTypeJSONImporter {
 
         let mutedApps: [String]?
         let mutedAppsFilterMode: AppMuteFilterMode?
-        if let mutedData = entriesByMemberPath[LibraryPackage.mutedAppsFileName],
-           mutedData.count <= LibraryPackage.maxSidecarBytes {
-            if let snapshot = try? AppMuteStore.decodeSnapshot(from: mutedData) {
-                mutedApps = snapshot.bundleIDs
-                mutedAppsFilterMode = snapshot.mode
+        let mutedAppsUnreadable: Bool
+        if let mutedData = entriesByMemberPath[LibraryPackage.mutedAppsFileName] {
+            if mutedData.count <= LibraryPackage.maxSidecarBytes {
+                (mutedApps, mutedAppsFilterMode, mutedAppsUnreadable) = decodeMutedApps(mutedData)
             } else {
                 mutedApps = nil
                 mutedAppsFilterMode = nil
+                mutedAppsUnreadable = true
             }
         } else {
             mutedApps = nil
             mutedAppsFilterMode = nil
+            mutedAppsUnreadable = false
         }
 
         let preferences: SyncedPreferencesSnapshot?
-        if let prefsData = entriesByMemberPath[LibraryPackage.preferencesFileName],
-           prefsData.count <= LibraryPackage.maxSidecarBytes {
-            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: prefsData))
-                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: prefsData))
+        let preferencesUnreadable: Bool
+        if let prefsData = entriesByMemberPath[LibraryPackage.preferencesFileName] {
+            if prefsData.count <= LibraryPackage.maxSidecarBytes {
+                (preferences, preferencesUnreadable) = decodePreferences(prefsData)
+            } else {
+                preferences = nil
+                preferencesUnreadable = true
+            }
         } else {
             preferences = nil
+            preferencesUnreadable = false
         }
 
         let injectionPolicies: AppInjectionPolicySnapshot?
@@ -486,8 +509,10 @@ public enum DevTypeJSONImporter {
         }
 
         let encryptedSyncVault: Data?
-        if let vaultData = entriesByMemberPath[LibraryPackage.secretSyncVaultFileName],
-           vaultData.count <= SecretSyncVault.maximumVaultBytes {
+        if let vaultData = entriesByMemberPath[LibraryPackage.secretSyncVaultFileName] {
+            guard vaultData.count <= maxVaultBytes else {
+                throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+            }
             encryptedSyncVault = vaultData
         } else {
             encryptedSyncVault = nil
@@ -498,7 +523,9 @@ public enum DevTypeJSONImporter {
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
             mutedAppsFilterMode: mutedAppsFilterMode,
+            mutedAppsUnreadable: mutedAppsUnreadable,
             preferences: preferences,
+            preferencesUnreadable: preferencesUnreadable,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             appRules: appRules,
@@ -718,7 +745,9 @@ public enum DevTypeJSONImporter {
         sourcePath: String,
         mutedApps: [String]?,
         mutedAppsFilterMode: AppMuteFilterMode?,
+        mutedAppsUnreadable: Bool,
         preferences: SyncedPreferencesSnapshot?,
+        preferencesUnreadable: Bool,
         injectionPolicies: AppInjectionPolicySnapshot?,
         injectionPoliciesUnreadable: Bool,
         appRules: AppRuleSnapshot?,
@@ -740,7 +769,15 @@ public enum DevTypeJSONImporter {
         var imageCount = 0
         var totalSnippets = 0
         var importedGroups: [SnippetGroup] = []
-        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = document.secrets.map { secret in
+            SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: secret.displayTitle,
+                groupName: "Secrets",
+                severity: .skipped,
+                reason: .secretSnippetSkipped
+            )
+        }
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedByKey: [String: SnippetImporter.StagedAttachment] = [:]
         var savedNameByKey: [String: String] = [:]
@@ -752,10 +789,24 @@ public enum DevTypeJSONImporter {
             for snippet in group.snippets {
                 if snippet.isSecret {
                     skippedSecrets += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .secretSnippetSkipped
+                    ))
                     continue
                 }
                 if snippet.triggerKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 if SnippetImporter.SnippetImportLimits.isOversized(
@@ -763,6 +814,13 @@ public enum DevTypeJSONImporter {
                     replacement: snippet.replacementText
                 ) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: snippet.triggerKeyword,
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
 
@@ -920,7 +978,9 @@ public enum DevTypeJSONImporter {
             sourcePath: sourcePath,
             mutedApps: mutedApps,
             mutedAppsFilterMode: mutedAppsFilterMode,
+            mutedAppsUnreadable: mutedAppsUnreadable,
             preferences: preferences,
+            preferencesUnreadable: preferencesUnreadable,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             appRules: appRules,
@@ -935,6 +995,75 @@ public enum DevTypeJSONImporter {
             stagedAttachments: stagedAttachments,
             stagedRichTextDocuments: stagedRichTextDocuments
         )
+    }
+
+    /// Decodes a package's `muted-apps.json`. A file that is present but cannot be
+    /// decoded is reported as unreadable rather than treated as if the package had none.
+    private static func decodeMutedApps(
+        _ data: Data
+    ) -> (bundleIDs: [String]?, mode: AppMuteFilterMode?, unreadable: Bool) {
+        do {
+            let snapshot = try AppMuteStore.decodeSnapshot(from: data)
+            return (snapshot.bundleIDs, snapshot.mode, false)
+        } catch {
+            DevTypeLog.store.error(
+                "[Import] muted-apps.json could not be decoded \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return (nil, nil, true)
+        }
+    }
+
+    /// Decodes a package's `preferences.json`. A file that is present but cannot be
+    /// decoded (or uses a newer schema version) is reported as unreadable rather than
+    /// treated as if the package had none.
+    private static func decodePreferences(
+        _ data: Data
+    ) -> (snapshot: SyncedPreferencesSnapshot?, unreadable: Bool) {
+        do {
+            let snapshot: SyncedPreferencesSnapshot
+            do {
+                snapshot = try SyncedPreferencesStore.decodeSnapshot(from: data)
+            } catch {
+                snapshot = try JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data)
+            }
+            guard snapshot.schemaVersion <= SyncedPreferencesSnapshot.currentSchemaVersion else {
+                DevTypeLog.store.error(
+                    "[Import] preferences.json has unsupported schemaVersion \(snapshot.schemaVersion, privacy: .public)"
+                )
+                return (nil, true)
+            }
+            return (snapshot, false)
+        } catch {
+            DevTypeLog.store.error(
+                "[Import] preferences.json could not be decoded \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return (nil, true)
+        }
+    }
+
+    /// Reads an optional non-critical package sidecar within `maxBytes`.
+    /// Returns `nil` when the file is oversized or unreadable so snippet imports stay unblocked
+    /// and the sidecar is surfaced as an import note, while still rejecting symlinks and other
+    /// non-regular files with `.unsafeArchiveEntry`.
+    private static func readOptionalBoundedSidecar(
+        at url: URL,
+        maxBytes: Int
+    ) throws -> Data? {
+        do {
+            return try LibraryPackage.readBoundedMember(at: url, maxBytes: maxBytes)
+        } catch LibraryPackage.MemberReadError.oversized {
+            DevTypeLog.store.error(
+                "[Import] Sidecar \(url.lastPathComponent, privacy: .public) exceeded \(maxBytes, privacy: .public) bytes and was skipped"
+            )
+            return nil
+        } catch LibraryPackage.MemberReadError.notRegularFile {
+            throw SnippetImporter.ImportError.unsafeArchiveEntry
+        } catch {
+            DevTypeLog.store.error(
+                "[Import] Sidecar \(url.lastPathComponent, privacy: .public) could not be read \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return nil
+        }
     }
 
     /// Decodes a package's `injection-policies.json`. A file that is present but cannot be
