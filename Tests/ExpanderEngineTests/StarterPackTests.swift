@@ -36,10 +36,9 @@ final class StarterPackTests: XCTestCase {
     func testSnippetGroupRoundTripsStarterPackID() throws {
         let original = SnippetGroup(
             name: "Symbols",
-            prefix: "",
             enabled: true,
-            starterPackID: "starter.symbols",
-            snippets: []
+            snippets: [],
+            starterPackID: "starter.symbols"
         )
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(SnippetGroup.self, from: data)
@@ -83,14 +82,15 @@ final class StarterPackTests: XCTestCase {
         // Rename the installed group; re-installing should still match by starterPackID
         // instead of creating a duplicate group.
         _ = store.mutateGroups { groups in
-            if let idx = groups.firstIndex(where: { $0.starterPackID == pack.id }) {
-                groups[idx].name = "My Custom Symbols"
-            }
+            guard let idx = groups.firstIndex(where: { $0.starterPackID == pack.id }) else { return false }
+            groups[idx].name = "My Custom Symbols"
+            return true
         }
 
         let secondResult = try store.installStarterPack(pack, mode: .merge)
         XCTAssertTrue(secondResult.groupsCreated.isEmpty)
-        XCTAssertEqual(secondResult.groupsUpdated.count, 1)
+        XCTAssertEqual(secondResult.snippetsAdded, 0)
+        XCTAssertTrue(secondResult.groupsUpdated.isEmpty)
         XCTAssertEqual(store.loadGroups().count, initialCount + 1)
         XCTAssertEqual(store.installedStarterPackGroup(id: pack.id)?.starterPackID, pack.id)
     }

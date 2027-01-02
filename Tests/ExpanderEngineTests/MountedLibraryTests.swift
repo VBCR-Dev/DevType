@@ -168,6 +168,36 @@ final class MountedLibraryTests: XCTestCase {
         XCTAssertFalse(jsonString.contains("mountOrigin"))
     }
 
+    /// Installing, toggling and removing a starter pack rewrites the primary library. Groups from a
+    /// mounted folder are only shown next to it and must not be written into it.
+    func testStarterPackChangesDoNotCopyMountedGroupsIntoThePrimaryLibrary() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+        XCTAssertTrue(primary.saveGroups([SnippetGroup(
+            name: "Personal",
+            snippets: [SnippetModel(triggerKeyword: ";me", replacementText: "Mine")]
+        )]).didSave)
+        let dirURL = tempRoot.appendingPathComponent("TeamDir", isDirectory: true)
+        try writePerGroupDirectory(at: dirURL, groups: [SnippetGroup(
+            name: "Team Dir",
+            snippets: [SnippetModel(triggerKeyword: ";dir", replacementText: "FromDir")]
+        )])
+        _ = try coordinator.mount(url: dirURL, displayName: "Dir Mount", accessMode: .readOnly)
+
+        func assertTeamGroupStaysMountedOnly(line: UInt = #line) {
+            XCTAssertFalse(primary.loadPrimaryGroups().contains { $0.name == "Team Dir" }, line: line)
+            XCTAssertEqual(primary.loadGroups().filter { $0.name == "Team Dir" }.count, 1, line: line)
+        }
+
+        let pack = StarterPackCatalog.symbols
+        _ = try primary.installStarterPack(pack, mode: .merge)
+        assertTeamGroupStaysMountedOnly()
+        XCTAssertEqual(primary.setStarterPackEnabled(false, packID: pack.id), .saved)
+        assertTeamGroupStaysMountedOnly()
+        XCTAssertEqual(primary.uninstallStarterPack(id: pack.id), .saved)
+        assertTeamGroupStaysMountedOnly()
+        XCTAssertEqual(primary.loadPrimaryGroups().map(\.name), ["Personal"])
+    }
+
     func testReadOnlyMountRejectsMutations() throws {
         let (primary, coordinator, _) = try makePrimaryAndCoordinator()
         let personalGroup = SnippetGroup(

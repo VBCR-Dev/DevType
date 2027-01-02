@@ -537,7 +537,7 @@ final class SourceAppDeliveryTests: XCTestCase {
     }
 
     func testInjectSearchExpansionDisablesSecureClipboardPasteOnlyForImageSnippets() throws {
-        let deliverySource = try source("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
+        let deliverySource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
         let injectStart = try XCTUnwrap(deliverySource.range(of: "private func injectSearchExpansion("))
         let injectEnd = try XCTUnwrap(deliverySource.range(of: "func handleSearchExpansionInjectOutcome("))
         let body = String(deliverySource[injectStart.lowerBound..<injectEnd.lowerBound])

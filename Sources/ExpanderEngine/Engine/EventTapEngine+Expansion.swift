@@ -55,6 +55,9 @@ extension EventTapEngine {
         pendingURLContext: FrontmostContext? = nil,
         /// Optional per-app `ExpansionPolicy` override cached in `FrontmostContext`.
         expansionPolicyOverride: ExpansionPolicy? = nil,
+        /// True for auto-corrections, which always keep the typed delimiter: the app rule's policy
+        /// must not come back when the rule is verified here.
+        ignoresAppExpansionPolicy: Bool = false,
         /// Monotonic timestamp stamped when the tap callback matched the trigger.
         tapMatchedAt: TimeInterval? = nil
     ) {
@@ -79,7 +82,7 @@ extension EventTapEngine {
             let pendingTitle = source.windowTitle
             let rules = AppRuleState(bundleID: pendingBundleID, context: source, ruleStore: appRuleStore)
             let resolvedMuted = rules.isMuted
-            effectivePolicyOverride = rules.expansionPolicyOverride
+            effectivePolicyOverride = ignoresAppExpansionPolicy ? nil : rules.expansionPolicyOverride
             // A title read just now is not cached: nothing would tell us when it goes stale.
             if let cacheKey = pendingURLContext.urlCacheKey,
                source.windowTitle == pendingURLContext.sourceContext.windowTitle {

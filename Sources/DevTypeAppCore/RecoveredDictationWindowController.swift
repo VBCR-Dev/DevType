@@ -351,7 +351,9 @@ final class RecoveredDictationWindowController: NSWindowController {
     private func rebuildKeyViewLoop() {
         let audioSections = audioRecoveryView?.focusableSections ?? []
         let preferredInitial: NSView
-        if text.isEmpty, let firstAudioControl = audioSections.flatMap({ $0 }).first(where: { !$0.isHidden && $0.isEnabled }) {
+        if text.isEmpty, let firstAudioControl = audioSections.flatMap({ $0 }).first(where: {
+            !$0.isHidden && (($0 as? NSControl)?.isEnabled ?? true)
+        }) {
             preferredInitial = firstAudioControl
         } else {
             preferredInitial = transcriptTextView

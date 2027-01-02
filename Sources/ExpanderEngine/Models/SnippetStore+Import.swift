@@ -28,7 +28,7 @@ extension SnippetStore {
         mode: ImportMode,
         groupCapabilities: [MergeFieldCapabilities]? = nil
     ) -> (summary: ImportSummary, notify: (() -> Void)?) {
-        var current = loadGroups()
+        var current = loadPrimaryGroups()
         var created: [String] = []
         var updatedGroups: [String] = []
         var added = 0
@@ -158,13 +158,13 @@ extension SnippetStore {
     /// Commit still reloads under `rmwLock`, preserving edits made while the
     /// confirmation sheet is open.
     public func previewImport(_ plan: SnippetImporter.ImportPlan, mode: ImportMode = .merge) -> ImportPreview {
-        Self.previewImport(plan, against: loadGroups(), mode: mode)
+        Self.previewImport(plan, against: loadPrimaryGroups(), mode: mode)
     }
 
     /// Precomputes previews for `.merge`, `.skipConflicts`, and `.intoNewGroup`
     /// against a single consistent library snapshot.
     public func previewImportAllModes(_ plan: SnippetImporter.ImportPlan) -> ImportPreviewSet {
-        Self.previewImportAllModes(plan, against: loadGroups())
+        Self.previewImportAllModes(plan, against: loadPrimaryGroups())
     }
 
     /// Pure multi-mode preview seam for tests and UI projections.
@@ -600,12 +600,12 @@ extension SnippetStore {
 
     /// Returns the installed `SnippetGroup` matching `packID`, if present.
     public func installedStarterPackGroup(id packID: String) -> SnippetGroup? {
-        loadGroups().first { $0.starterPackID == packID }
+        loadPrimaryGroups().first { $0.starterPackID == packID }
     }
 
     /// Returns the set of `starterPackID` values currently installed in the library.
     public func installedStarterPackIDs() -> Set<String> {
-        Set(loadGroups().compactMap(\.starterPackID))
+        Set(loadPrimaryGroups().compactMap(\.starterPackID))
     }
 
     /// Loads a curated starter pack through `DevTypeJSONImporter` and merges it into the library.
@@ -625,7 +625,7 @@ extension SnippetStore {
     @discardableResult
     public func setStarterPackEnabled(_ enabled: Bool, packID: String) -> SaveOutcome {
         withRMWLock {
-            var current = loadGroups()
+            var current = loadPrimaryGroups()
             guard let idx = current.firstIndex(where: { $0.starterPackID == packID }) else {
                 return (.saved, nil)
             }
@@ -642,7 +642,7 @@ extension SnippetStore {
     @discardableResult
     public func uninstallStarterPack(id packID: String) -> SaveOutcome {
         withRMWLock {
-            var current = loadGroups()
+            var current = loadPrimaryGroups()
             let before = current.count
             current.removeAll { $0.starterPackID == packID }
             guard current.count != before else {

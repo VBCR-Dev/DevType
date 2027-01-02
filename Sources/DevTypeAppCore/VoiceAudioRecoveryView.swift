@@ -478,14 +478,15 @@ final class VoiceAudioRecoveryView: NSView {
                 self.onRetranscriptionStateChanged?(false)
                 self.onRetranscriptionSucceeded?(result)
             } catch is CancellationError {
-                guard let self else { return }
+                // `cancelRetranscription` already reset the view, and a newer run may own it now.
+                guard let self, !Task.isCancelled else { return }
                 self.isRetranscribing = false
                 self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
                 self.updateControlStates()
                 self.onRetranscriptionStateChanged?(false)
             } catch is CloudAudioConsentRequiredError {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.isRetranscribing = false
                 self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
@@ -497,7 +498,7 @@ final class VoiceAudioRecoveryView: NSView {
                 self.updateControlStates()
                 self.onRetranscriptionStateChanged?(false)
             } catch {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.isRetranscribing = false
                 self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil

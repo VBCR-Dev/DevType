@@ -406,6 +406,8 @@ public final class VoiceDictationController: @unchecked Sendable {
             @escaping (SelectionReader.SourceUnavailability) -> Void,
             @escaping (@escaping @Sendable () -> Bool) -> Void
         ) -> Void)? = nil,
+        onInjectAIText: ((String, SelectionReplacement?) -> Void)? = nil,
+        skipsHardwareDictationStartForTesting: Bool = false
     ) -> VoiceDictationController {
         let controller = VoiceDictationController(
             muteStore: muteStore,

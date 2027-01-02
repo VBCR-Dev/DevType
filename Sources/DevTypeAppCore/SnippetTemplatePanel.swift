@@ -153,7 +153,7 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        let segmented = NSSegmentedControl(
+        let segmented = DevTypeTheme.makeSegmentedControl(
             labels: [
                 loc.s("manager.template.tab.templates"),
                 loc.s("manager.template.tab.starterPacks")
@@ -165,6 +165,7 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
         segmented.selectedSegment = Mode.templates.rawValue
         segmented.segmentStyle = .rounded
         segmented.translatesAutoresizingMaskIntoConstraints = false
+        segmented.setAccessibilityLabel(loc.s("manager.template.title"))
         modeControl = segmented
 
         let subtitle = DevTypeTheme.makeLabel(

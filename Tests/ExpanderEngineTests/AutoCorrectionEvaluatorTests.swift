@@ -218,7 +218,7 @@ final class AutoCorrectionEvaluatorTests: XCTestCase {
         XCTAssertFalse(AutoCorrectionPreferences.isFixDoubleInitialCapitalsEnabled(defaults: defaults))
         XCTAssertFalse(AutoCorrectionPreferences.isCapitalizeSentenceStartsEnabled(defaults: defaults))
         XCTAssertEqual(
-            AutoCorrectionPreferences.excludedBundleIDs(defaults: defaults),
+            Set(AutoCorrectionPreferences.excludedBundleIDs(defaults: defaults)),
             AutoCorrectionRuleSet.defaultExcludedBundleIDs
         )
 
@@ -239,7 +239,7 @@ final class AutoCorrectionEvaluatorTests: XCTestCase {
 
         AutoCorrectionPreferences.resetExcludedBundleIDsToDefault(defaults: defaults)
         XCTAssertEqual(
-            AutoCorrectionPreferences.excludedBundleIDs(defaults: defaults),
+            Set(AutoCorrectionPreferences.excludedBundleIDs(defaults: defaults)),
             AutoCorrectionRuleSet.defaultExcludedBundleIDs
         )
     }

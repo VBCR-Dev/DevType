@@ -24,7 +24,7 @@ final class StarterPackAndAutoCorrectionUITests: XCTestCase {
         XCTAssertEqual(
             Set(packs.map(\.id)),
             Set([
-                StarterPackCatalog.commonEnglishTypos.id,
+                StarterPackCatalog.englishTypos.id,
                 StarterPackCatalog.symbols.id,
                 StarterPackCatalog.emoji.id
             ])

@@ -60,7 +60,7 @@ public enum AutoCorrectionPreferences {
         return removed
     }
 
-    public static func resetExcludedBundleIDsToDefaults(defaults: UserDefaults = .standard) {
+    public static func resetExcludedBundleIDsToDefault(defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: excludedBundleIDsKey)
     }
 
