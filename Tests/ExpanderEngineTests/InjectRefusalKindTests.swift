@@ -177,6 +177,52 @@ final class InjectRefusalKindTests: XCTestCase {
         )
     }
 
+    /// macOS Secure Event Input withholds keystrokes from every event tap and registered hotkey
+    /// while a password field has focus (`SECRETS.md`). Recovery guidance for secure-input
+    /// refusals must therefore never tell users to press Command-/ or a hotkey; it must point
+    /// them to Copy Secret in the menu bar and manual ⌘V paste in every shipped language.
+    func testSecureInputRecoveryStringsNeverAdviseCommandSlashOrHotkeys() {
+        let secureKeys = [
+            "recovery.refuse.secureInput",
+            "recovery.refuse.secureField",
+            "recovery.refuse.secureClipboard"
+        ]
+        let forbiddenTokens = [
+            "⌘/",
+            "command-/",
+            "cmd-/",
+            "inline search",
+            "hotkey",
+            "shortcut",
+            "インライン検索",
+            "ショートカット",
+            "ホットキー",
+            "인라인 검색",
+            "단축키",
+            "핫키"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in secureKeys {
+                guard let value = table[key] else {
+                    XCTFail("\(language.rawValue) is missing \(key)")
+                    continue
+                }
+                let lowered = value.lowercased()
+                for token in forbiddenTokens {
+                    XCTAssertFalse(
+                        lowered.contains(token),
+                        "\(language.rawValue) \(key) must not mention '\(token)' during Secure Input: \(value)"
+                    )
+                }
+                XCTAssertTrue(
+                    value.contains("⌘V"),
+                    "\(language.rawValue) \(key) should direct manual paste with ⌘V: \(value)"
+                )
+            }
+        }
+    }
+
     // MARK: - End-to-end threading
 
     /// The kind has to survive `recordInjectOutcome`, or the UI is back to guessing from prose.

@@ -89,7 +89,7 @@ Insertion is automatic; these modes do not add an approval step. Apple final tra
 
 Keep the intended document focused. Delivery rechecks the target and session before changing text. It can refuse when focus, selection, permissions, or the session changes. A final correction that would remove too much visible dictated text is refused so the existing words remain. If delivery is **posted, unverified**, inspect the destination before retrying: posting a paste is not proof that the editor accepted it.
 
-A session that detects silence automatically terminates after 2.5 s for wired microphones and 6.0 s for Bluetooth/AirPlay devices, preventing endless recording into a dead input. Switching or disconnecting your microphone mid-dictation automatically migrates capture to the new default input into the same recording (retrying transient Core Audio -10868 errors and accommodating up to two device migrations per session).
+A hardware input stall guard automatically stops recording if Core Audio stops delivering audio buffers for 2.5 s on wired microphones or 6.0 s on Bluetooth/AirPlay devices, preventing endless recording into a dead input (spoken silence still streams audio buffers and does not trip this timeout). Switching or disconnecting your microphone mid-dictation automatically migrates capture to the new default input into the same recording (retrying transient Core Audio -10868 errors and accommodating up to two device migrations per session).
 
 ## Correction and vocabulary
 

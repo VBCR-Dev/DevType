@@ -348,8 +348,8 @@
 "recovery.inject.failedSummary" = "The last expansion did not arrive.";
 "recovery.inject.failedGuidance" = "DevType removed the trigger you typed, but the snippet did not appear, so it tried to put the trigger back. Try again, or click “Test Expansion”. If it keeps happening, click “Request” next to Post Events, then “Re-check”.";
 "recovery.refuse.ax" = "The last expansion was blocked (%@). Allow Accessibility below, then click “Re-check”.";
-"recovery.refuse.secureInput" = "The last expand was blocked by Secure Input. Typed abbreviations cannot expand in password fields — use ⌘/ (Inline Search) or a hotkey to paste instead.";
-"recovery.refuse.secureField" = "The last expand was blocked in a password or secure field. Use ⌘/ (Inline Search) or a hotkey to paste — typing the abbreviation cannot work there.";
+"recovery.refuse.secureInput" = "The last expand was blocked by Secure Input. Typed abbreviations cannot expand in password fields — click Copy Secret in the DevType menu bar, then paste with ⌘V.";
+"recovery.refuse.secureField" = "The last expand was blocked in a password or secure field. Typing the abbreviation cannot work there — click Copy Secret in the DevType menu bar, then paste with ⌘V.";
 "recovery.refuse.ime" = "The last expand was blocked during IME composition. Finish or cancel the composition, then retry.";
 "recovery.refuse.focus" = "The last expand was blocked because focus could not be verified. Click into a normal text field and retry once focus settles.";
 "recovery.refuse.generic" = "The last expand was blocked (%@). Click into a normal text field (not a password field), then retry.";
@@ -358,7 +358,7 @@
 "recovery.refuse.targetMoved" = "The last expand was cancelled because the target app, field, or selection changed first. Click back into the field and retry without switching apps.";
 "recovery.refuse.fillIn" = "The last expand still needs its fill-in values. Complete the fill-in fields, then insert.";
 "recovery.refuse.image" = "The last expand could not read its image attachment. Re-add the image to the snippet, then retry.";
-"recovery.refuse.secureClipboard" = "The last secure insertion could not be completed. Secure snippets paste text only — use ⌘/ (Inline Search) or a hotkey in the target field.";
+"recovery.refuse.secureClipboard" = "The last secure insertion could not be completed. Secure snippets paste text only — click Copy Secret in the DevType menu bar, then paste with ⌘V in the target field.";
 "inject.secureClipboardManualPaste" = "Password on clipboard — press ⌘V";
 "recovery.refuse.undo" = "Undo was refused because the original insertion could not be verified. Use ⌘Z in the app instead — DevType will not reverse an edit it cannot prove it made.";
 "recovery.refuse.selectionSource" = "The generated text could not be delivered because the source field was no longer available. Click back into it and retry.";
