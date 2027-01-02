@@ -26,6 +26,7 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        LibraryDirectoryFormat.writeFaultInjector = nil
         SnippetStore.setActiveLibraryDirectory(previousActiveLibraryDirectory)
         ImageAttachmentStore.shared.forgetAdoptedLibraryLocationForTesting()
         defaults.removePersistentDomain(forName: defaultsSuite)
@@ -993,5 +994,243 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
             ownImages.standardizedFileURL
         )
         XCTAssertEqual(ImageAttachmentStore().imagesDirectory.standardizedFileURL, ownImages.standardizedFileURL)
+    }
+
+    // MARK: - Staged Directory Writes & Rollback
+
+    private func snapshotDirectoryJSONBytes(at dir: URL) throws -> [String: Data] {
+        let fm = FileManager.default
+        var snapshot: [String: Data] = [:]
+        for name in [LibraryDirectoryFormat.manifestFileName, LibraryDirectoryFormat.secretsFileName] {
+            let url = dir.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) {
+                snapshot[name] = try Data(contentsOf: url)
+            }
+        }
+        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: dir)
+        if let names = try? fm.contentsOfDirectory(atPath: groupsDir.path) {
+            for name in names.sorted() {
+                snapshot["\(LibraryDirectoryFormat.groupsDirectoryName)/\(name)"] = try Data(
+                    contentsOf: groupsDir.appendingPathComponent(name)
+                )
+            }
+        }
+        return snapshot
+    }
+
+    private func assertNoTemporaryDirectories(in directory: URL, beside parent: URL, expectedSiblings: Set<String>) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: directory.path) {
+            let entries = try fm.contentsOfDirectory(atPath: directory.path)
+            XCTAssertFalse(
+                entries.contains { $0.hasPrefix(".") || $0.localizedCaseInsensitiveContains("staging") || $0.localizedCaseInsensitiveContains("rollback") },
+                "No temporary staging or rollback directories should remain inside \(directory.path); found \(entries)"
+            )
+        }
+        let parentEntries = Set(try fm.contentsOfDirectory(atPath: parent.path))
+        XCTAssertEqual(
+            parentEntries,
+            expectedSiblings,
+            "No temporary staging or rollback directories should remain beside \(directory.lastPathComponent)"
+        )
+    }
+
+    func testWriteDirectoryRollsBackAllFilesOnMidWriteFailure() throws {
+        enum InjectedWriteError: Error, Equatable {
+            case manifestCommitFailed
+            case staleCleanupFailed
+        }
+
+        let parent = root.appendingPathComponent("RollbackParent", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let dir = parent.appendingPathComponent("Library", isDirectory: true)
+
+        let initialGroups = sampleGroups()
+        let initialSecrets = [SecretModel(title: "Prod API Key", label: "prod")]
+        let initialDoc = SnippetDocument(groups: initialGroups, secrets: initialSecrets)
+        let firstWrite = try LibraryDirectoryFormat.writeDirectory(at: dir, document: initialDoc)
+        let preWriteSnapshot = try snapshotDirectoryJSONBytes(at: dir)
+        try assertNoTemporaryDirectories(in: dir, beside: parent, expectedSiblings: ["Library"])
+
+        var modifiedEngineering = initialGroups[0]
+        modifiedEngineering.snippets[0].replacementText = "## Updated During Failing Write\n"
+        let addedGroup = SnippetGroup(name: "Operations", snippets: [
+            SnippetModel(title: "Deploy", triggerKeyword: ":dep", replacementText: "deploy now")
+        ])
+        let updatedSecrets = initialSecrets + [SecretModel(title: "Staging Key", label: "staging")]
+        let updatedDoc = SnippetDocument(groups: [modifiedEngineering, addedGroup], secrets: updatedSecrets)
+
+        // A. Fail while committing manifest.json (after group files and secrets.json are committed).
+        var observedCommits: [String] = []
+        XCTAssertThrowsError(
+            try LibraryDirectoryFormat.writeDirectory(
+                at: dir,
+                document: updatedDoc,
+                previousDigests: firstWrite.fileDigests,
+                faultInjector: { stage, relPath in
+                    if stage == .commit {
+                        observedCommits.append(relPath)
+                        if relPath == LibraryDirectoryFormat.manifestFileName {
+                            throw InjectedWriteError.manifestCommitFailed
+                        }
+                    }
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? InjectedWriteError, .manifestCommitFailed)
+        }
+
+        XCTAssertEqual(
+            observedCommits.last,
+            LibraryDirectoryFormat.manifestFileName,
+            "manifest.json must be committed after group files and secrets.json"
+        )
+        XCTAssertTrue(observedCommits.contains(LibraryDirectoryFormat.secretsFileName))
+        XCTAssertEqual(
+            try snapshotDirectoryJSONBytes(at: dir),
+            preWriteSnapshot,
+            "Mid-commit failure must leave manifest.json, secrets.json, and all groups/*.json byte-identical"
+        )
+        try assertNoTemporaryDirectories(in: dir, beside: parent, expectedSiblings: ["Library"])
+
+        // B. Fail while moving stale group files after all new payloads (including manifest.json) are committed.
+        XCTAssertThrowsError(
+            try LibraryDirectoryFormat.writeDirectory(
+                at: dir,
+                document: updatedDoc,
+                previousDigests: firstWrite.fileDigests,
+                faultInjector: { stage, _ in
+                    if stage == .removeStale {
+                        throw InjectedWriteError.staleCleanupFailed
+                    }
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? InjectedWriteError, .staleCleanupFailed)
+        }
+
+        XCTAssertEqual(
+            try snapshotDirectoryJSONBytes(at: dir),
+            preWriteSnapshot,
+            "Stale-file cleanup failure must roll back all committed files and preserve removed groups"
+        )
+        try assertNoTemporaryDirectories(in: dir, beside: parent, expectedSiblings: ["Library"])
+    }
+
+    func testSaveGroupsFailureOnDirectoryLibraryReturnsFailedAndLeavesLibraryUnchanged() throws {
+        enum InjectedSaveError: Error { case diskIO }
+
+        let parent = root.appendingPathComponent("SaveFailParent", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let destination = parent.appendingPathComponent("Library", isDirectory: true)
+
+        let monoStore = makeStore()
+        let initial = sampleGroups()
+        XCTAssertTrue(monoStore.saveGroups(initial).didSave)
+        let migration = monoStore.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        XCTAssertEqual(loaded.count, 2)
+        let preSaveSnapshot = try snapshotDirectoryJSONBytes(at: destination)
+
+        var updated = loaded
+        updated[0].snippets[0].replacementText = "Should be rolled back"
+        updated.append(
+            SnippetGroup(name: "Extra", snippets: [
+                SnippetModel(title: "Temp", triggerKeyword: ":tmp", replacementText: "temp")
+            ])
+        )
+
+        LibraryDirectoryFormat.writeFaultInjector = { stage, relPath in
+            if stage == .commit, relPath == LibraryDirectoryFormat.manifestFileName {
+                throw InjectedSaveError.diskIO
+            }
+        }
+        defer { LibraryDirectoryFormat.writeFaultInjector = nil }
+
+        let outcome = dirStore.saveGroups(updated)
+        guard case .failed = outcome else {
+            return XCTFail("Expected .failed outcome on injected write error, got \(outcome)")
+        }
+
+        XCTAssertEqual(
+            try snapshotDirectoryJSONBytes(at: destination),
+            preSaveSnapshot,
+            "Failed saveGroups must leave the on-disk directory library byte-identical"
+        )
+        try assertNoTemporaryDirectories(in: destination, beside: parent, expectedSiblings: ["Library"])
+
+        LibraryDirectoryFormat.writeFaultInjector = nil
+        let reloaded = dirStore.reloadLibraryFromDisk()
+        guard case .reloaded(let refreshedGroups) = reloaded else {
+            return XCTFail("Expected readable library after failed save, got \(reloaded)")
+        }
+        XCTAssertEqual(refreshedGroups.map(\.name), loaded.map(\.name))
+        XCTAssertEqual(
+            refreshedGroups.flatMap(\.snippets).map(\.replacementText),
+            loaded.flatMap(\.snippets).map(\.replacementText)
+        )
+    }
+
+    func testMigrateToDirectoryLibraryCleansUpFilesAndTargetDirOnWriteOrVerifyFailure() throws {
+        enum InjectedMigrationError: Error { case writeInterrupted }
+
+        let fm = FileManager.default
+        let sourceImages = support.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        try Data("img-bytes".utf8).write(to: sourceImages.appendingPathComponent("icon.png"))
+
+        let store = makeStore(expectsExisting: false)
+        XCTAssertTrue(store.saveGroups(sampleGroups()).didSave)
+        let originalData = try Data(contentsOf: file)
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+
+        // A. Failure during writeDirectory leaves no partial JSON files, groups/, Images/, or targetDir.
+        let writeParent = root.appendingPathComponent("MigrateWriteFailParent", isDirectory: true)
+        try fm.createDirectory(at: writeParent, withIntermediateDirectories: true)
+        let writeFailDir = writeParent.appendingPathComponent("TargetLib", isDirectory: true)
+
+        LibraryDirectoryFormat.writeFaultInjector = { stage, relPath in
+            if stage == .commit, relPath == LibraryDirectoryFormat.manifestFileName {
+                throw InjectedMigrationError.writeInterrupted
+            }
+        }
+        defer { LibraryDirectoryFormat.writeFaultInjector = nil }
+
+        let writeFailure = store.migrateToDirectoryLibrary(at: writeFailDir, imageStore: imageStore)
+        LibraryDirectoryFormat.writeFaultInjector = nil
+
+        XCTAssertFalse(writeFailure.success)
+        XCTAssertNil(writeFailure.directoryURL)
+        XCTAssertFalse(
+            fm.fileExists(atPath: writeFailDir.path),
+            "Failed writeDirectory during migration must remove partial JSON files and newly created targetDir"
+        )
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: writeParent.path), [])
+        XCTAssertEqual(store.layoutMode, .monolithicFile)
+        XCTAssertEqual(try Data(contentsOf: file), originalData)
+
+        // B. Failure during verifyDirectory cleans up written JSON files, groups/, Images/, and targetDir.
+        let verifyParent = root.appendingPathComponent("MigrateVerifyFailParent", isDirectory: true)
+        try fm.createDirectory(at: verifyParent, withIntermediateDirectories: true)
+        let verifyFailDir = verifyParent.appendingPathComponent("TargetLib", isDirectory: true)
+
+        let verifyFailure = store.migrateToDirectoryLibrary(
+            at: verifyFailDir,
+            imageStore: imageStore,
+            verifyDirectory: { _, _ in false }
+        )
+
+        XCTAssertFalse(verifyFailure.success)
+        XCTAssertNil(verifyFailure.directoryURL)
+        XCTAssertFalse(
+            fm.fileExists(atPath: verifyFailDir.path),
+            "Failed verifyDirectory during migration must remove written JSON files, groups/, and newly created targetDir"
+        )
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: verifyParent.path), [])
+        XCTAssertEqual(store.layoutMode, .monolithicFile)
+        XCTAssertEqual(try Data(contentsOf: file), originalData)
     }
 }
