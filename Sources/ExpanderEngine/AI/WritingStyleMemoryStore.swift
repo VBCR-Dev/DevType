@@ -269,6 +269,7 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
     private let fileURL: URL
     private let keyStore: any WritingStyleKeyStore
     private let appRuleStore: AppRuleStore
+    private let privacyGate: ProactivePrivacyGate
     private let voiceDictionaryProvider: @Sendable () -> [String: String]
     private let isSecureEventInputEnabled: @Sendable () -> Bool
     private let isSecureFieldFocused: @Sendable () -> Bool
@@ -301,12 +302,17 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         },
         nowProvider: @escaping @Sendable () -> TimeInterval = {
             Date().timeIntervalSince1970
-        }
+        },
+        secretLedger: RecentSecretFingerprintLedger = .shared
     ) {
         self.fileURL = fileURL
             ?? SupportDirectory.devType.appendingPathComponent(Self.archiveFileName, isDirectory: false)
         self.keyStore = keyStore
         self.appRuleStore = appRuleStore
+        self.privacyGate = ProactivePrivacyGate(
+            appRuleStore: appRuleStore,
+            secretLedger: secretLedger
+        )
         self.voiceDictionaryProvider = voiceDictionaryProvider
         self.isSecureEventInputEnabled = isSecureEventInputEnabled
         self.isSecureFieldFocused = isSecureFieldFocused
@@ -383,13 +389,7 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         if isPaused { return false }
         if isSecureEventInputEnabled() { return false }
         if isSecureFieldFocused() { return false }
-        if let bundleID, !bundleID.isEmpty {
-            let policy = appRuleStore.styleLearningPolicy(for: bundleID)
-            if policy == .mute || policy == .pause {
-                return false
-            }
-        }
-        return true
+        return privacyGate.evaluateStyleCapture(bundleID: bundleID).isAllowed
     }
 
     /// Mirrors edits from `VoicePreferences.customDictionary` into the encrypted local
@@ -406,7 +406,11 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
             for (rawSpoken, rawTerm) in dictionary {
                 let spoken = rawSpoken.trimmingCharacters(in: .whitespacesAndNewlines)
                 let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !spoken.isEmpty, Self.isEligibleVocabularyTerm(term) else { continue }
+                guard !spoken.isEmpty,
+                      Self.isEligibleVocabularyTerm(term),
+                      privacyGate.evaluateText([spoken, term]).isAllowed else {
+                    continue
+                }
                 let lowerSpoken = spoken.lowercased()
                 activeSpoken.insert(lowerSpoken)
                 guard !dismissed.contains(lowerSpoken) else { continue }
@@ -471,6 +475,12 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         guard Self.isEligibleVocabularyTerm(cleanTerm) else { return false }
         let cleanSpoken = spoken?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSpoken = (cleanSpoken?.isEmpty ?? true) ? nil : cleanSpoken
+        guard privacyGate.evaluateStyleCapture(
+            bundleID: bundleID,
+            text: [term, cleanTerm, spoken, resolvedSpoken]
+        ).isAllowed else {
+            return false
+        }
         let now = nowProvider()
         let id = Self.vocabularyID(term: cleanTerm)
 
@@ -514,13 +524,19 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         occurrences: Int = TypedRepetitionDetector.repeatThreshold
     ) -> Bool {
         guard canCapture(bundleID: bundleID) else { return false }
+        guard privacyGate.evaluateStyleCapture(bundleID: bundleID, text: [phrase]).isAllowed else {
+            return false
+        }
         guard TypedRepetitionDetector.isEligible(phrase) else { return false }
         let cleanPhrase = phrase
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        guard TypedRepetitionDetector.isEligible(cleanPhrase) else { return false }
+        guard TypedRepetitionDetector.isEligible(cleanPhrase),
+              privacyGate.evaluateText(cleanPhrase).isAllowed else {
+            return false
+        }
 
         let canonicalBundle = bundleID.flatMap(AppRuleStore.normalizeBundleID)
         let now = nowProvider()
@@ -560,6 +576,9 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         isSecret: Bool = false
     ) -> Bool {
         guard !isSecret, canCapture(bundleID: bundleID) else { return false }
+        guard privacyGate.evaluateStyleCapture(bundleID: bundleID, text: [output]).isAllowed else {
+            return false
+        }
         let candidateLines = output
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -572,7 +591,10 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        guard TypedRepetitionDetector.isEligible(cleanPhrase) else { return false }
+        guard TypedRepetitionDetector.isEligible(cleanPhrase),
+              privacyGate.evaluateText(cleanPhrase).isAllowed else {
+            return false
+        }
 
         let canonicalBundle = bundleID.flatMap(AppRuleStore.normalizeBundleID)
         let now = nowProvider()

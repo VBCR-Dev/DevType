@@ -449,9 +449,14 @@ final class AppRuleStoreTests: XCTestCase {
         let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
         let store = AppRuleStore(fileURL: fileURL)
 
-        // Fresh store remains empty in allRules() while built-in defaults resolve to .localOnly.
+        // Fresh store remains empty in allRules() while built-in defaults resolve to .blockAI
+        // for password managers and .localOnly for terminals and sensitive domains.
         XCTAssertTrue(store.allRules().isEmpty)
-        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.1password.1password"), .localOnly)
+        for passwordManager in AppRuleStore.defaultBlockedBundleIDs {
+            XCTAssertEqual(AppRuleStore.defaultAIEgressPolicy(for: passwordManager), .blockAI, passwordManager)
+            XCTAssertEqual(store.resolvedAIEgressPolicy(for: passwordManager), .blockAI, passwordManager)
+            XCTAssertEqual(store.styleLearningPolicy(for: passwordManager), .mute, passwordManager)
+        }
         XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Terminal"), .localOnly)
         XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.googlecode.iterm2"), .localOnly)
         XCTAssertEqual(
@@ -463,6 +468,10 @@ final class AppRuleStoreTests: XCTestCase {
             .localOnly
         )
         XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Notes"), .allowCloud)
+
+        // Explicit user override on a default-blocked password manager takes precedence.
+        store.setAIEgressPolicy(.localOnly, for: "com.1password.1password")
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.1password.1password"), .localOnly)
 
         // Explicit override persists and is preserved across unrelated mutations.
         store.setAIEgressPolicy(.blockAI, for: "com.apple.Terminal")

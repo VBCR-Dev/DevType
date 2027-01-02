@@ -565,8 +565,15 @@ public final class AppRuleStore {
             return .mute
         }
         lock.lock()
-        defer { lock.unlock() }
-        return lockedRule(forCanonical: canonical)?.styleLearningPolicy ?? .inherit
+        let explicit = lockedRule(forCanonical: canonical)?.styleLearningPolicy
+        lock.unlock()
+        if let explicit, explicit != .inherit {
+            return explicit
+        }
+        if Self.defaultBlockedBundleIDs.contains(canonical.lowercased()) {
+            return .mute
+        }
+        return .inherit
     }
 
     /// Returns the per-app writing-style tone hint for `bundleID`, or `nil` when unset or muted.
@@ -612,10 +619,9 @@ public final class AppRuleStore {
             .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
     }
 
-    /// Canonical bundle identifiers that default to `.localOnly` AI egress (password managers
-    /// and terminal emulators) unless explicitly overridden by a user `AppRule`.
-    public static let defaultLocalOnlyBundleIDs: Set<String> = [
-        // Password managers & credential vaults
+    /// Canonical bundle identifiers for password managers and credential vaults that default to
+    /// `.blockAI` AI egress and `.mute` style learning unless explicitly overridden by a user `AppRule`.
+    public static let defaultBlockedBundleIDs: Set<String> = [
         "com.1password.1password",
         "com.agilebits.onepassword7",
         "com.bitwarden.desktop",
@@ -626,7 +632,21 @@ public final class AppRuleStore {
         "com.dashlane.dashlane",
         "com.lastpass.lastpass",
         "com.enpass.enpass",
-        "com.nordpass.macos",
+        "com.nordpass.macos"
+    ]
+
+    /// True when `bundleID` matches a built-in password manager or credential vault blocked by default.
+    public static func isDefaultBlockedBundleID(_ bundleID: String?) -> Bool {
+        guard let bundleID,
+              let canonical = normalizeBundleID(bundleID) else {
+            return false
+        }
+        return defaultBlockedBundleIDs.contains(canonical.lowercased())
+    }
+
+    /// Canonical bundle identifiers that default to `.localOnly` AI egress (terminal emulators)
+    /// unless explicitly overridden by a user `AppRule`.
+    public static let defaultLocalOnlyBundleIDs: Set<String> = [
         // Terminal emulators
         "com.apple.terminal",
         "com.googlecode.iterm2",
@@ -678,6 +698,9 @@ public final class AppRuleStore {
         for bundleID: String?,
         pageHost: String? = nil
     ) -> AIEgressPolicy {
+        if isDefaultBlockedBundleID(bundleID) {
+            return .blockAI
+        }
         if let bundleID,
            let canonical = normalizeBundleID(bundleID),
            defaultLocalOnlyBundleIDs.contains(canonical.lowercased()) {

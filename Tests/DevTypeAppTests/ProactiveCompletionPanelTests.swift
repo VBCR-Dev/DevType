@@ -98,6 +98,118 @@ final class ProactiveCompletionPanelTests: XCTestCase {
         XCTAssertTrue(coordinator.handleKeyAction(.dismiss))
         XCTAssertFalse(coordinator.isChipVisible)
     }
+
+    func testCoordinatorRejectsSimulatedSecretEchoBeforePresentingChipPanel() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-coordinator-privacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let ledger = RecentSecretFingerprintLedger()
+        ledger.record(secret: "PanelSecretEcho_2026")
+
+        let backendCalled = expectation(description: "backend invoked")
+        let leakyBackend = PanelStubBackend(
+            backendID: "local.http",
+            reply: "with PanelSecretEcho_2026 attached.",
+            onCall: { backendCalled.fulfill() }
+        )
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: leakyBackend,
+            providerModeProvider: { .localLLM },
+            secretLedger: ledger,
+            appRuleStore: ruleStore
+        )
+        let gate = ProactivePrivacyGate(appRuleStore: ruleStore, secretLedger: ledger)
+        let assembler = ProactiveCompletionContextAssembler(
+            axPrefixReader: { _ in nil },
+            privacyGate: gate
+        )
+
+        let presented = LockedDeliveryBox()
+        let coordinator = ProactiveCompletionCoordinator(
+            router: router,
+            assembler: assembler,
+            snippetsProvider: { [] },
+            repetitionHintsProvider: { [] },
+            caretBoundsProvider: { _ in nil },
+            presentChip: { suggestion, _ in
+                presented.append(
+                    ProactiveCompletionCoordinator.DeliveryPayload(
+                        text: suggestion,
+                        exemptingPrefix: "",
+                        sourcePID: nil
+                    )
+                )
+            },
+            dismissChip: {}
+        )
+
+        coordinator.handleScheduledTrigger(
+            ProactiveCompletionScheduleRequest(
+                generation: 1,
+                typedTail: "Please deploy the release ",
+                frontmostContext: EventTapEngine.FrontmostContext(
+                    bundleID: "com.apple.Notes",
+                    processID: 321
+                )
+            )
+        )
+
+        wait(for: [backendCalled], timeout: 5)
+        let settle = expectation(description: "coordinator settled")
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+            settle.fulfill()
+        }
+        wait(for: [settle], timeout: 5)
+
+        XCTAssertTrue(presented.texts.isEmpty)
+        XCTAssertFalse(coordinator.isChipVisible)
+        XCTAssertNil(coordinator.currentSuggestion)
+    }
+}
+
+private final class PanelStubBackend: AITransformBackend, @unchecked Sendable {
+    let backendID: String
+    private let reply: String
+    private let onCall: @Sendable () -> Void
+
+    init(backendID: String, reply: String, onCall: @escaping @Sendable () -> Void) {
+        self.backendID = backendID
+        self.reply = reply
+        self.onCall = onCall
+    }
+
+    func availability() async -> AIModelAvailability { .available }
+
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        onCall()
+        let output = reply
+        completionQueue.async {
+            completion(.success(output))
+        }
+        return .unattached()
+    }
+
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?
+    ) async -> Result<String, AITransformError> {
+        onCall()
+        return .success(reply)
+    }
 }
 
 private final class LockedDeliveryBox: @unchecked Sendable {

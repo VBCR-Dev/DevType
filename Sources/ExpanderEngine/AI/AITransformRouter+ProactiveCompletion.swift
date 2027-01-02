@@ -26,9 +26,27 @@ extension AITransformRouter {
             return .failure(.emptyInput)
         }
 
-        let policy = appRuleStore.resolvedAIEgressPolicy(for: context.bundleID)
-        guard policy != .blockAI else {
-            return .failure(.egressBlocked(.appPolicyBlocked))
+        let privacyGate = ProactivePrivacyGate(
+            appRuleStore: appRuleStore,
+            secretLedger: secretLedger
+        )
+        let resolvedPageHost = ProactivePrivacyGate.pageHost(from: context.browserURL)
+            ?? pageHostResolver.cached(context.bundleID)
+        let hintSurfaces: [String] = context.snippetHints.flatMap { [$0.trigger, $0.body] }
+            + context.repetitionHints
+        let preDispatchDecision = privacyGate.evaluateProactiveContext(
+            bundleID: context.bundleID,
+            browserURL: context.browserURL,
+            windowTitle: context.windowTitle,
+            effectivePrefix: context.effectivePrefix,
+            additionalSurfaces: hintSurfaces,
+            pageHost: resolvedPageHost
+        )
+        if case .blocked(let reason) = preDispatchDecision {
+            DevTypeLog.store.info(
+                "[AI] proactive completion blocked pre-dispatch reason=\(reason.rawValue, privacy: .public)"
+            )
+            return .failure(.egressBlocked(reason))
         }
 
         let resolution = await resolveBackendForProactiveCompletion(modeOverride: providerModeOverride)
@@ -52,13 +70,39 @@ extension AITransformRouter {
         // would be framed as text to transform and exempted from the backends' echo checks.
         let instructions = ProactiveCompletionContract.instructions(context: context)
 
+        let isLocalHTTPBackend = backend.backendID == "local.http" || backend is LocalHTTPTransformBackend
+        let dispatchInput: String
+        let dispatchInstructions: String
+        let redactionContext: PreEgressPrivacyGuard.RedactionContext?
+        if isLocalHTTPBackend {
+            switch PreEgressPrivacyGuard.evaluate(
+                input: context.effectivePrefix,
+                customInstructions: instructions,
+                ledger: secretLedger
+            ) {
+            case .blocked(let reason):
+                DevTypeLog.store.info(
+                    "[AI] proactive local HTTP blocked reason=\(reason.rawValue, privacy: .public)"
+                )
+                return .failure(.egressBlocked(reason))
+            case .allowed(let redaction):
+                dispatchInput = redaction.redactedText
+                dispatchInstructions = redaction.redactedCustomInstructions ?? instructions
+                redactionContext = redaction
+            }
+        } else {
+            dispatchInput = context.effectivePrefix
+            dispatchInstructions = instructions
+            redactionContext = nil
+        }
+
         let childBox = ProactiveChildHandleBox()
         let rawResult: Result<String, AITransformError> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let handle = backend.transform(
                     kind: .custom,
-                    input: context.effectivePrefix,
-                    customInstructions: instructions,
+                    input: dispatchInput,
+                    customInstructions: dispatchInstructions,
                     after: previous,
                     completionQueue: .global(qos: .userInitiated),
                     completion: { outcome in
@@ -81,11 +125,35 @@ extension AITransformRouter {
         case .failure(let error):
             return .failure(error)
         case .success(let rawText):
+            let candidateText: String
+            if let redactionContext, redactionContext.redactedCount > 0 {
+                let restored = redactionContext.restore(rawText, isFinal: true)
+                guard !restored.containsDamagedPlaceholder else {
+                    return .failure(.discarded)
+                }
+                candidateText = restored.text
+            } else {
+                candidateText = rawText
+            }
+
+            if case .blocked(let reason) = privacyGate.evaluateText([rawText, candidateText]) {
+                DevTypeLog.store.info(
+                    "[AI] proactive completion output blocked reason=\(reason.rawValue, privacy: .public)"
+                )
+                return .failure(.egressBlocked(reason))
+            }
+
             switch ProactiveCompletionContract.sanitizeAndValidate(
-                rawText,
+                candidateText,
                 context: context
             ) {
             case .success(let clean):
+                if case .blocked(let reason) = privacyGate.evaluateText(clean) {
+                    DevTypeLog.store.info(
+                        "[AI] proactive completion sanitized output blocked reason=\(reason.rawValue, privacy: .public)"
+                    )
+                    return .failure(.egressBlocked(reason))
+                }
                 return .success(clean)
             case .failure(.promptLeak):
                 return .failure(.promptEcho)

@@ -537,7 +537,7 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         XCTAssertTrue(cloudInputs.isEmpty, "Cloud backend must never receive blocked secret text")
     }
 
-    func testRouterFallsBackToOnDeviceForLocalOnlyPasswordManagerApp() async throws {
+    func testRouterFallsBackToOnDeviceForLocalOnlyTerminalApp() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -558,7 +558,7 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         let result = await runTransform(
             router,
             input: "alice@example.com note",
-            sourceAppBundleID: "com.1password.1password",
+            sourceAppBundleID: "com.apple.Terminal",
             onMetadata: { metadata in
                 metadataBox.value = metadata
             }
@@ -567,12 +567,48 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
 
         let cloudInputs = await cloudBackend.recordedInputs()
         let localInputs = await localBackend.recordedInputs()
-        XCTAssertTrue(cloudInputs.isEmpty, "Cloud backend must not be called for local-only password manager")
+        XCTAssertTrue(cloudInputs.isEmpty, "Cloud backend must not be called for local-only terminal")
         XCTAssertEqual(localInputs, ["alice@example.com note"])
         XCTAssertEqual(output, "OUT: alice@example.com note")
         XCTAssertEqual(metadataBox.value?.locality, .onDevice)
         XCTAssertEqual(metadataBox.value?.didFallbackToOnDevice, true)
         XCTAssertEqual(metadataBox.value?.redactedItemCount, 0)
+    }
+
+    func testRouterBlocksBuiltInPasswordManagerByDefaultUnlessOverridden() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cloudBackend = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+        let localBackend = MockBackend(backendID: "mock.local", dataLocality: .onDevice, isAvailable: true)
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let router = AITransformRouter(
+            appleBackend: cloudBackend,
+            embeddedBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .appleIntelligence },
+            isEnabledProvider: { true },
+            secretLedger: RecentSecretFingerprintLedger(),
+            appRuleStore: ruleStore
+        )
+
+        let blocked = await runTransform(
+            router,
+            input: "alice@example.com note",
+            sourceAppBundleID: "com.1password.1password"
+        )
+        XCTAssertEqual(blocked, .failure(.egressBlocked(.appPolicyBlocked)))
+        XCTAssertTrue(cloudBackend.recordedInputs().isEmpty)
+        XCTAssertTrue(localBackend.recordedInputs().isEmpty)
+
+        // Explicit user override restores local-only fallback.
+        ruleStore.setAIEgressPolicy(.localOnly, for: "com.1password.1password")
+        let overridden = await runTransform(
+            router,
+            input: "alice@example.com note",
+            sourceAppBundleID: "com.1password.1password"
+        )
+        XCTAssertEqual(try overridden.get(), "OUT: alice@example.com note")
     }
 
     func testRouterThrowsAppPolicyLocalOnlyWhenNoOnDeviceFallbackAvailable() async throws {
