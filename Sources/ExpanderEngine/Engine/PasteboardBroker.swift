@@ -2016,7 +2016,7 @@ public final class PasteboardBroker {
                         representations: representations,
                         policy: .transientExpansion
                     ) else { return false }
-                    return environment.writeObjects(pasteboard, [item])
+                    return self.environment.writeObjects(pasteboard, [item])
                 }],
                 expectedChangeCount: boardBefore
             )
@@ -2032,6 +2032,22 @@ public final class PasteboardBroker {
             )
         }
         return nil
+    }
+
+    /// Ends a copy capture that saw a new clipboard value: puts the user's clipboard back, unless
+    /// another owner has written the board since.
+    private func finishCopyCapture(_ ticket: ClipboardTicket, on pasteboard: NSPasteboard) {
+        guard Self.shouldRestoreAfterCopyCapture(
+            changeCountNow: pasteboard.changeCount,
+            changeCountAfterCopy: ticket.targetChangeCount
+        ) else {
+            clearPendingTicket(generation: ticket.generation)
+            DevTypeLog.inject.notice(
+                "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
+            )
+            return
+        }
+        restore(ticket, attempt: 0)
     }
 
     func registerPendingTicket(_ ticket: ClipboardTicket) {
@@ -2548,18 +2564,8 @@ public final class PasteboardBroker {
 
         var observedTicket: ClipboardTicket?
         defer {
-            guard let ticket = observedTicket else { return }
-            let currentCount = pasteboard.changeCount
-            if Self.shouldRestoreAfterCopyCapture(
-                changeCountNow: currentCount,
-                changeCountAfterCopy: ticket.targetChangeCount
-            ) {
-                restore(ticket, attempt: 0)
-            } else {
-                clearPendingTicket(generation: ticket.generation)
-                DevTypeLog.inject.notice(
-                    "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
-                )
+            if let ticket = observedTicket {
+                finishCopyCapture(ticket, on: pasteboard)
             }
         }
 
@@ -2858,7 +2864,7 @@ public final class PasteboardBroker {
             policy: .clipboardRestore,
             prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
             currentChangeCount: { pasteboard.changeCount },
-            writes: [{ environment.writeObjects(pasteboard, restoredItems) }],
+            writes: [{ self.environment.writeObjects(pasteboard, restoredItems) }],
             expectedChangeCount: ticket.targetChangeCount
         )
         switch outcome {

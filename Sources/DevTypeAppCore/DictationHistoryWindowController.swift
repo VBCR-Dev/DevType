@@ -688,7 +688,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     @discardableResult
     func performDeleteAudio(for session: RecoverableVoiceSession) -> Bool {
         audioPlayer.stop()
-        cancelRetranscription()
+        audioRecoveryView.cancelRetranscription()
         guard recoveryService.discardAudio(for: session) else {
             DevTypeAlert.warn(
                 title: loc.s("voice.history.deleteAudioFailed.title"),
@@ -719,7 +719,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     @discardableResult
     func performDeleteSession(_ session: RecoverableVoiceSession) -> Bool {
         audioPlayer.stop()
-        cancelRetranscription()
+        audioRecoveryView.cancelRetranscription()
         guard recoveryService.discard(session) else {
             DevTypeAlert.warn(
                 title: loc.s("activity.recovery.deleteFailed.title"),

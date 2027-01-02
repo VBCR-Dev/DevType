@@ -53,7 +53,7 @@ final class VoiceAudioRecoveryUITests: XCTestCase {
         previousLanguage = LocalizationManager.shared.language
         LocalizationManager.shared.language = .en
         VoicePreferences.resetAllForTesting()
-        VoicePreferences.speechEngine = .appleSpeech
+        VoicePreferences.transcriptionEngine = .appleSpeech
     }
 
     override func tearDown() {
@@ -164,7 +164,7 @@ final class VoiceAudioRecoveryUITests: XCTestCase {
 
         audioView.playPauseButton.performClick(nil)
         XCTAssertEqual(createdBackends.count, 1)
-        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(player.state.isPlaying)
 
         audioView.retranscribeButton.performClick(nil)
         await audioView.retranscribeTaskForTesting?.value
@@ -172,7 +172,7 @@ final class VoiceAudioRecoveryUITests: XCTestCase {
         XCTAssertEqual(controller.transcriptTextViewForTesting.string, expectedTranscript)
         XCTAssertTrue(controller.copyButtonForTesting.isEnabled)
         XCTAssertTrue(controller.insertButtonForTesting.isEnabled)
-        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(player.state.isPlaying)
     }
 
     func testVoiceRecoveryPopoverAudioOnlyTransitionsToTranscriptOnRetranscription() async throws {
@@ -213,7 +213,7 @@ final class VoiceAudioRecoveryUITests: XCTestCase {
 
         audioView.playPauseButton.performClick(nil)
         XCTAssertEqual(createdBackends.count, 1)
-        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(player.state.isPlaying)
 
         audioView.retranscribeButton.performClick(nil)
         await audioView.retranscribeTaskForTesting?.value
@@ -257,10 +257,10 @@ final class VoiceAudioRecoveryUITests: XCTestCase {
 
         let audioView = try XCTUnwrap(controller.audioRecoveryViewForTesting)
         audioView.playPauseButton.performClick(nil)
-        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(player.state.isPlaying)
 
         NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
-        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(player.state.isPlaying)
 
         audioView.retranscribeButton.performClick(nil)
         await fulfillment(of: [startedExpectation], timeout: 2.0)
