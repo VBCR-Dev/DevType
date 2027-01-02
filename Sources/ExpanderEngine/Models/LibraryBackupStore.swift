@@ -12,7 +12,8 @@ import Foundation
 /// rewriting the file left nothing to go back to.
 ///
 /// Every backup now lands in one device-local directory (`<support>/Backups`, never synced) under
-/// one name scheme, `library-<kind>-<UTC yyyyMMdd'T'HHmmss.SSS'Z'>[-n].bak.json`. The timestamp
+/// one name scheme, `library-<kind>-<UTC yyyyMMdd'T'HHmmss.SSS'Z'>[-n].bak.json` (or `.bak.dir`
+/// for directory-format snapshots whose monolithic JSON exceeds `maximumBackupBytes`). The timestamp
 /// in the name — not the file's modification date, which a copy or move carries over from the
 /// original — is the backup's age. Files that do not match the scheme are never read or removed.
 ///
@@ -59,14 +60,22 @@ public final class LibraryBackupStore {
         public let url: URL
         public let createdAt: Date
         public let kind: Kind
+        public let isDirectory: Bool
         /// The `-n` collision suffix: orders backups taken within the same millisecond.
         let sequence: Int
 
-        init(url: URL, createdAt: Date, kind: Kind, sequence: Int = 0) {
+        init(
+            url: URL,
+            createdAt: Date,
+            kind: Kind,
+            sequence: Int = 0,
+            isDirectory: Bool = false
+        ) {
             self.url = url
             self.createdAt = createdAt
             self.kind = kind
             self.sequence = sequence
+            self.isDirectory = isDirectory
         }
     }
 
@@ -132,6 +141,10 @@ public final class LibraryBackupStore {
     static let safetyWindowDays = 30
     /// Bounds a restore or listing read, matching the conflict resolver's candidate ceiling.
     static let maximumBackupBytes = LibraryConflictRecovery.maximumCandidateBytes
+    /// Aggregate ceilings for directory-format (`.bak.dir`) backup bundles during restore and GC
+    /// scans so malformed backups cannot exhaust memory even when each individual file is <= 64 MiB.
+    static let maximumDirectoryBackupFiles = 1_024
+    static let maximumDirectoryBackupBytes = 512 * 1_024 * 1_024
 
     let directory: URL
     private let now: () -> Date
@@ -166,6 +179,7 @@ public final class LibraryBackupStore {
     private static let stampLength = 20
     private static let prefix = "library-"
     private static let suffix = ".bak.json"
+    private static let directorySuffix = ".bak.dir"
     private static let secretSyncVaultPrefix = "secrets-syncvault-"
     private static let secretSyncVaultSuffix = ".bak"
 
@@ -202,6 +216,51 @@ public final class LibraryBackupStore {
         }
         let url = try writeLocked(data, kind: kind, digest: digest)
         return (url, true)
+    }
+
+    /// Records `document` as an atomic per-group directory backup (`.bak.dir`) and returns its URL.
+    ///
+    /// Deduplicates against the newest backup using `LibraryDirectoryFormat.compositeDigest` under
+    /// the same rolling/safety reuse rules as `backUp(_:kind:)`.
+    @discardableResult
+    func backUpDirectory(_ document: SnippetDocument, kind: Kind) throws -> (url: URL, created: Bool) {
+        let encoded = try LibraryDirectoryFormat.encodedFiles(for: document)
+        return try backUpDirectory(encoded: encoded, kind: kind)
+    }
+
+    @discardableResult
+    func backUpDirectory(
+        encoded: LibraryDirectoryFormat.EncodedFiles,
+        kind: Kind
+    ) throws -> (url: URL, created: Bool) {
+        let totalBytes = encoded.payloads.values.reduce(0) { $0 + $1.count }
+        if kind.isRolling,
+           encoded.payloads.count > Self.maximumDirectoryBackupFiles
+               || totalBytes > Self.maximumDirectoryBackupBytes {
+            throw OversizedBackup(byteCount: totalBytes)
+        }
+        var fileDigests: [String: SnippetStore.FileDigest] = [:]
+        for (relPath, data) in encoded.payloads {
+            fileDigests[relPath] = .sha(Self.sha256(of: data))
+        }
+        guard case .sha(let compositeHex) = LibraryDirectoryFormat.compositeDigest(from: fileDigests) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let digest = Self.directoryDigestKey(compositeHex)
+
+        lock.lock()
+        defer { lock.unlock() }
+        seedNewestLocked()
+        if let newest, newest.digest == digest, kind.isRolling || newest.entry.kind == kind,
+           fileManager.fileExists(atPath: newest.entry.url.path) {
+            return (newest.entry.url, false)
+        }
+        let url = try writeDirectoryLocked(encoded: encoded, kind: kind, digest: digest)
+        return (url, true)
+    }
+
+    private static func directoryDigestKey(_ compositeHex: String) -> String {
+        "dir:\(compositeHex)"
     }
 
     /// Takes a safety copy of the file at `url`, which the caller is about to replace and holds
@@ -320,7 +379,10 @@ public final class LibraryBackupStore {
             )
             return
         }
-        if newest?.entry.url == url { newest = nil; newestSeeded = false }
+        if newest?.entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+            newest = nil
+            newestSeeded = false
+        }
         noteSecretIndexChanged(invalidating: [url])
     }
 
@@ -396,6 +458,72 @@ public final class LibraryBackupStore {
         }
     }
 
+    private func writeDirectoryLocked(
+        encoded: LibraryDirectoryFormat.EncodedFiles,
+        kind: Kind,
+        digest: String
+    ) throws -> URL {
+        let stamp = now()
+        do {
+            try createDirectoryLocked()
+            let destination = try uniqueURLLocked(kind: kind, at: stamp, isDirectory: true)
+            let staging = directory.appendingPathComponent(
+                ".\(destination.lastPathComponent).\(UUID().uuidString).tmp",
+                isDirectory: true
+            )
+            var published = false
+            defer {
+                if !published {
+                    try? fileManager.removeItem(at: staging)
+                }
+            }
+            try fileManager.createDirectory(
+                at: staging,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try FilePermissions.setPOSIX(staging, 0o700)
+            let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: staging)
+            try fileManager.createDirectory(
+                at: groupsDir,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try FilePermissions.setPOSIX(groupsDir, 0o700)
+
+            for relPath in encoded.payloads.keys.sorted() {
+                guard let data = encoded.payloads[relPath] else { continue }
+                let fileDestination = staging.appendingPathComponent(relPath)
+                try FilePermissions.atomicWrite(data, to: fileDestination)
+            }
+
+            guard rename(staging.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            published = true
+
+            let parsed = Self.parse(destination.lastPathComponent)
+            let entry = Entry(
+                url: destination,
+                createdAt: parsed?.date ?? stamp,
+                kind: kind,
+                sequence: parsed?.sequence ?? 0,
+                isDirectory: true
+            )
+            newest = (entry, digest)
+            noteSecretIndexChanged()
+            DevTypeLog.store.notice(
+                "[Backup] Wrote directory library backup \(destination.lastPathComponent, privacy: .public)"
+            )
+            return destination
+        } catch {
+            DevTypeLog.store.error(
+                "[Backup] Could not write directory library backup kind=\(kind.rawValue, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            throw error
+        }
+    }
+
     private func createDirectoryLocked() throws {
         try fileManager.createDirectory(
             at: directory,
@@ -404,16 +532,20 @@ public final class LibraryBackupStore {
         )
     }
 
-    private func uniqueURLLocked(kind: Kind, at date: Date) throws -> URL {
+    private func uniqueURLLocked(kind: Kind, at date: Date, isDirectory: Bool = false) throws -> URL {
         let base = Self.prefix + kind.rawValue + "-" + Self.stampFormatter.string(from: date)
-        var candidate = directory.appendingPathComponent(base + Self.suffix)
-        var counter = 1
-        while fileManager.fileExists(atPath: candidate.path) {
-            guard counter <= 1_000 else { throw CocoaError(.fileWriteFileExists) }
-            candidate = directory.appendingPathComponent("\(base)-\(counter)\(Self.suffix)")
+        let targetSuffix = isDirectory ? Self.directorySuffix : Self.suffix
+        var counter = 0
+        while counter <= 1_000 {
+            let stem = counter == 0 ? base : "\(base)-\(counter)"
+            let flatPath = directory.appendingPathComponent(stem + Self.suffix).path
+            let dirPath = directory.appendingPathComponent(stem + Self.directorySuffix).path
+            if !fileManager.fileExists(atPath: flatPath), !fileManager.fileExists(atPath: dirPath) {
+                return directory.appendingPathComponent(stem + targetSuffix, isDirectory: isDirectory)
+            }
             counter += 1
         }
-        return candidate
+        throw CocoaError(.fileWriteFileExists)
     }
 
     /// The newest backup's digest is read once per process, so the first save after launch does
@@ -421,8 +553,15 @@ public final class LibraryBackupStore {
     private func seedNewestLocked() {
         guard !newestSeeded else { return }
         newestSeeded = true
-        guard let entry = entries().first,
-              let data = try? LibraryConflictRecovery.boundedRead(entry.url) else { return }
+        guard let entry = entries().first else { return }
+        if entry.isDirectory {
+            let scan = LibraryDirectoryFormat.scanDigests(at: entry.url)
+            if case .sha(let compositeHex) = scan.composite {
+                newest = (entry, Self.directoryDigestKey(compositeHex))
+            }
+            return
+        }
+        guard let data = try? LibraryConflictRecovery.boundedRead(entry.url) else { return }
         newest = (entry, Self.sha256(of: data))
     }
 
@@ -437,10 +576,11 @@ public final class LibraryBackupStore {
             .compactMap { name -> Entry? in
                 guard let parsed = Self.parse(name) else { return nil }
                 return Entry(
-                    url: directory.appendingPathComponent(name),
+                    url: directory.appendingPathComponent(name, isDirectory: parsed.isDirectory),
                     createdAt: parsed.date,
                     kind: parsed.kind,
-                    sequence: parsed.sequence
+                    sequence: parsed.sequence,
+                    isDirectory: parsed.isDirectory
                 )
             }
             .sorted(by: Self.newerFirst)
@@ -452,12 +592,33 @@ public final class LibraryBackupStore {
         let parent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         guard parent == directory.standardizedFileURL.resolvingSymlinksInPath(),
               let parsed = Self.parse(url.lastPathComponent) else { return nil }
-        return Entry(url: url, createdAt: parsed.date, kind: parsed.kind, sequence: parsed.sequence)
+        return Entry(
+            url: url,
+            createdAt: parsed.date,
+            kind: parsed.kind,
+            sequence: parsed.sequence,
+            isDirectory: parsed.isDirectory
+        )
     }
 
-    static func parse(_ name: String) -> (kind: Kind, date: Date, sequence: Int)? {
-        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
-        let body = name.dropFirst(prefix.count).dropLast(suffix.count)
+    static func isDirectoryBackup(_ url: URL) -> Bool {
+        parse(url.lastPathComponent)?.isDirectory == true
+    }
+
+    static func parse(_ name: String) -> (kind: Kind, date: Date, sequence: Int, isDirectory: Bool)? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let matchedSuffix: String
+        let isDirectory: Bool
+        if name.hasSuffix(suffix) {
+            matchedSuffix = suffix
+            isDirectory = false
+        } else if name.hasSuffix(directorySuffix) {
+            matchedSuffix = directorySuffix
+            isDirectory = true
+        } else {
+            return nil
+        }
+        let body = name.dropFirst(prefix.count).dropLast(matchedSuffix.count)
         // Longest raw value first, so `pre-save-as` is never read as a `save` prefix.
         for kind in Kind.allCases.sorted(by: { $0.rawValue.count > $1.rawValue.count }) {
             let lead = kind.rawValue + "-"
@@ -466,12 +627,77 @@ public final class LibraryBackupStore {
             guard rest.count >= stampLength,
                   let date = stampFormatter.date(from: String(rest.prefix(stampLength))) else { return nil }
             let tail = rest.dropFirst(stampLength)
-            if tail.isEmpty { return (kind, date, 0) }
+            if tail.isEmpty { return (kind, date, 0, isDirectory) }
             guard tail.first == "-", let sequence = Int(tail.dropFirst()), sequence > 0,
                   tail.dropFirst().allSatisfy(\.isASCII) else { return nil }
-            return (kind, date, sequence)
+            return (kind, date, sequence, isDirectory)
         }
         return nil
+    }
+
+    /// Reads and validates a directory-format backup bundle (`.bak.dir`) with strict per-file,
+    /// file-count, and aggregate-byte ceilings.
+    static func decodeDirectoryBackup(
+        at url: URL,
+        maximumFileBytes: Int = maximumBackupBytes,
+        maximumFiles: Int = maximumDirectoryBackupFiles,
+        maximumTotalBytes: Int = maximumDirectoryBackupBytes
+    ) throws -> SnippetDocument {
+        var rootInfo = stat()
+        guard lstat(url.path, &rootInfo) == 0,
+              (rootInfo.st_mode & S_IFMT) == S_IFDIR else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let canonicalRoot = url.standardizedFileURL.resolvingSymlinksInPath().path
+        var filesRead = 0
+        var totalBytesRead = 0
+        var exceededLimit = false
+
+        let read = LibraryDirectoryFormat.readDirectory(
+            at: url,
+            maximumBytes: maximumFileBytes,
+            coordinated: false,
+            includeUnlistedGroupFiles: false
+        ) { fileURL in
+            guard filesRead < maximumFiles else {
+                exceededLimit = true
+                throw LibraryConflictRecovery.Failure.oversizedCandidate
+            }
+            filesRead += 1
+
+            var fileInfo = stat()
+            guard lstat(fileURL.path, &fileInfo) == 0,
+                  (fileInfo.st_mode & S_IFMT) == S_IFREG else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            let canonicalFile = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
+            guard canonicalFile.hasPrefix(canonicalRoot + "/") else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+
+            let remainingBytes = maximumTotalBytes - totalBytesRead
+            guard remainingBytes > 0 else {
+                exceededLimit = true
+                throw LibraryConflictRecovery.Failure.oversizedCandidate
+            }
+            let effectiveLimit = min(maximumFileBytes, remainingBytes)
+            do {
+                let data = try SnippetStore.uncoordinatedBoundedRead(at: fileURL, maximumBytes: effectiveLimit)
+                totalBytesRead += data.count
+                return data
+            } catch is SnippetStore.OversizedLibraryRead {
+                exceededLimit = true
+                throw LibraryConflictRecovery.Failure.oversizedCandidate
+            }
+        }
+
+        if exceededLimit {
+            throw LibraryConflictRecovery.Failure.oversizedCandidate
+        }
+        guard read.directoryWasPresent, read.failures.isEmpty, let document = read.document else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return document
     }
 
     private static func newerFirst(_ lhs: Entry, _ rhs: Entry) -> Bool {
@@ -501,8 +727,13 @@ public final class LibraryBackupStore {
         var referenced = Set<String>()
         for entry in entries() {
             do {
-                let data = try LibraryConflictRecovery.boundedRead(entry.url)
-                let document = try SnippetStore.decodeDocument(from: data)
+                let document: SnippetDocument
+                if entry.isDirectory {
+                    document = try Self.decodeDirectoryBackup(at: entry.url)
+                } else {
+                    let data = try LibraryConflictRecovery.boundedRead(entry.url)
+                    document = try SnippetStore.decodeDocument(from: data)
+                }
                 guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
                     DevTypeLog.store.notice(
                         "[Backup] Holding \(label, privacy: .public) cleanup: backup written by a newer DevType \(entry.url.lastPathComponent, privacy: .public)"
@@ -538,8 +769,11 @@ public final class LibraryBackupStore {
 
     private func noteSecretIndexChanged(invalidating urls: [URL] = []) {
         secretIndexLock.lock()
-        for url in urls {
-            secretReferenceIndex.removeValue(forKey: url)
+        if !urls.isEmpty {
+            let invalidatedPaths = Set(urls.map { $0.standardizedFileURL.path })
+            secretReferenceIndex = secretReferenceIndex.filter {
+                !invalidatedPaths.contains($0.key.standardizedFileURL.path)
+            }
         }
         secretIndexGeneration &+= 1
         secretIndexLock.unlock()
@@ -595,8 +829,13 @@ public final class LibraryBackupStore {
 
     private static func scanSecretIDs(in url: URL) -> CachedBackupSecretEntry {
         do {
-            let data = try LibraryConflictRecovery.boundedRead(url)
-            let document = try SnippetStore.decodeDocument(from: data)
+            let document: SnippetDocument
+            if isDirectoryBackup(url) {
+                document = try decodeDirectoryBackup(at: url)
+            } else {
+                let data = try LibraryConflictRecovery.boundedRead(url)
+                document = try SnippetStore.decodeDocument(from: data)
+            }
             guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
                 DevTypeLog.store.notice(
                     "[Backup] Holding secret cleanup: backup written by a newer DevType \(url.lastPathComponent, privacy: .public)"
@@ -690,7 +929,10 @@ public final class LibraryBackupStore {
                 try fileManager.removeItem(at: entry.url)
                 report.removed += 1
                 removedURLs.append(entry.url)
-                if newest?.entry.url == entry.url { newest = nil; newestSeeded = false }
+                if newest?.entry.url.standardizedFileURL.path == entry.url.standardizedFileURL.path {
+                    newest = nil
+                    newestSeeded = false
+                }
             } catch {
                 report.failed += 1
                 report.retained += 1

@@ -331,15 +331,15 @@ extension SnippetStore {
     @discardableResult
     public func retryRollingBackup() -> SaveOutcome {
         withRMWLock {
-            let data: Data
+            let groups = loadGroups()
             do {
-                data = try Self.encodeLibrary(loadGroups())
-            } catch {
-                let reason = error.localizedDescription
-                return (.savedWithoutBackup(reason), recordBackupWarningNotification(reason))
-            }
-            do {
-                let copy = try backups.backUp(data, kind: .save)
+                let copy: (url: URL, created: Bool)
+                if libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+                    copy = try backUpDirectoryDocument(SnippetDocument(groups: groups), kind: .save)
+                } else {
+                    let data = try Self.encodeLibrary(groups)
+                    copy = try backups.backUp(data, kind: .save)
+                }
                 if copy.created { backups.schedulePrune() }
                 return (.saved, recordBackupWarningNotification(nil))
             } catch {
@@ -368,8 +368,13 @@ extension SnippetStore {
     /// The versioned decoder plus the checks conflict adoption applies: bounded size, and no
     /// schema newer than this build understands.
     private static func decodeRestorableBackup(at url: URL) throws -> SnippetDocument {
-        let data = try LibraryConflictRecovery.boundedRead(url)
-        let document = try decodeDocument(from: data)
+        let document: SnippetDocument
+        if LibraryBackupStore.isDirectoryBackup(url) {
+            document = try LibraryBackupStore.decodeDirectoryBackup(at: url)
+        } else {
+            let data = try LibraryConflictRecovery.boundedRead(url)
+            document = try decodeDocument(from: data)
+        }
         guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
             throw CocoaError(.fileReadCorruptFile)
         }

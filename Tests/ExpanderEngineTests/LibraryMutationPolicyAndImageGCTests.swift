@@ -262,16 +262,132 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertEqual(committed.snippetsUpdated, 1)
         let newest = try XCTUnwrap(store.backups.entries().first)
         XCTAssertEqual(newest.kind, .preMergeImport)
-        let backup = try Data(contentsOf: newest.url)
-        XCTAssertGreaterThan(backup.count, LibraryBackupStore.maximumBackupBytes)
-        XCTAssertEqual(backup, bytesBefore, "the safety backup must be the pre-merge library, byte for byte")
-        let restored = try SnippetStore.decodeDocument(from: backup)
+        XCTAssertTrue(newest.isDirectory, "an oversized directory library must write a .bak.dir backup bundle")
+        XCTAssertTrue(newest.url.lastPathComponent.hasSuffix(".bak.dir"))
+        let read = LibraryDirectoryFormat.readDirectory(
+            at: newest.url,
+            coordinated: false,
+            includeUnlistedGroupFiles: false
+        )
+        XCTAssertTrue(read.failures.isEmpty, "directory backup should read cleanly: \(read.failures)")
+        let restored = try XCTUnwrap(read.document)
+        let encodedRestored = try SnippetStore.encodeLibrary(restored.transactionGroups)
+        XCTAssertGreaterThan(encodedRestored.count, LibraryBackupStore.maximumBackupBytes)
+        XCTAssertEqual(encodedRestored, bytesBefore, "the safety backup must hold the pre-merge library intact")
         XCTAssertEqual(restored.groups.map(\.name), ["Team", "Other"])
         XCTAssertEqual(
             restored.groups.first?.snippets.first?.replacementText.count, half,
             "the safety backup must hold the library as it was before the merge"
         )
         XCTAssertEqual(store.loadSnippets().first { $0.triggerKeyword == ":big" }?.replacementText, "updated-big")
+    }
+
+    func testOversizedDirectoryLibrarySafetyBackupListsRestoresAndAllowsOrphanGC() throws {
+        let seed = makeStore()
+        XCTAssertEqual(seed.saveGroups([SnippetGroup(name: "Team", snippets: [])]), .saved)
+        let directory = support.appendingPathComponent("OversizedLibrary", isDirectory: true)
+        let migration = seed.migrateToDirectoryLibrary(at: directory)
+        guard migration.success else { return XCTFail(migration.message ?? "migration failed") }
+        let store = SnippetStore(
+            location: .init(fileURL: directory, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
+        )
+
+        let half = LibraryBackupStore.maximumBackupBytes / 2 + 1_024
+        let secret = SecretModel(title: "Deploy Token")
+        let bigSnippet = SnippetModel(
+            title: ":big",
+            triggerKeyword: ":big",
+            replacementText: String(repeating: "a", count: half)
+        )
+        let mediaSnippet = SnippetModel(
+            title: ":media",
+            triggerKeyword: ":media",
+            replacementText: String(repeating: "b", count: half),
+            imagePath: "diagram.png",
+            rtfdPath: "notes.rtfd"
+        )
+        let initialDocument = SnippetDocument(
+            groups: [
+                SnippetGroup(name: "Team", snippets: [bigSnippet]),
+                SnippetGroup(name: "Media", snippets: [mediaSnippet])
+            ],
+            secrets: [secret]
+        )
+        XCTAssertEqual(store.saveGroups(initialDocument.transactionGroups), .saved)
+        let bytesBefore = try SnippetStore.encodeLibrary(store.loadGroups())
+        XCTAssertGreaterThan(bytesBefore.count, LibraryBackupStore.maximumBackupBytes)
+
+        // Rolling save over an oversized directory library writes a .bak.dir rolling backup
+        // instead of failing with .savedWithoutBackup.
+        let editedDocument = SnippetDocument(
+            groups: [
+                SnippetGroup(name: "Team", snippets: [
+                    SnippetModel(
+                        id: bigSnippet.id,
+                        title: ":big",
+                        triggerKeyword: ":big",
+                        replacementText: String(repeating: "c", count: half)
+                    )
+                ]),
+                SnippetGroup(name: "Media", snippets: [mediaSnippet])
+            ],
+            secrets: [secret]
+        )
+        XCTAssertEqual(store.saveGroups(editedDocument.transactionGroups), .saved)
+        let rollingEntry = try XCTUnwrap(store.backups.entries().first { $0.kind == .save })
+        XCTAssertTrue(rollingEntry.isDirectory)
+
+        // Trigger a .preMergeImport safety backup over the oversized directory library.
+        let incoming = [
+            SnippetGroup(
+                name: "Team",
+                snippets: [
+                    SnippetModel(title: ":big", triggerKeyword: ":big", replacementText: "shrunk-after-merge")
+                ]
+            )
+        ]
+        let committed = store.importGroups(incoming, mode: .merge)
+        XCTAssertEqual(committed.outcome, .saved)
+        XCTAssertEqual(committed.snippetsUpdated, 1)
+
+        let safetyEntry = try XCTUnwrap(store.backups.entries().first)
+        XCTAssertEqual(safetyEntry.kind, .preMergeImport)
+        XCTAssertTrue(safetyEntry.isDirectory)
+
+        // Listing must decode the directory backup and report a valid snippet count.
+        let listed = store.libraryBackups()
+        let listedSafety = try XCTUnwrap(listed.first { $0.url.standardizedFileURL.path == safetyEntry.url.standardizedFileURL.path })
+        XCTAssertEqual(listedSafety.snippetCount, 3)
+
+        // Preview diff must decode the directory backup cleanly.
+        let diffResult = store.previewBackupRestoreDiff(fromBackup: safetyEntry.url)
+        if case .failure(let error) = diffResult {
+            XCTFail("previewBackupRestoreDiff failed for oversized directory backup: \(error)")
+        }
+
+        // Attachment and secret GC scans must succeed instead of failing closed on oversized backups.
+        XCTAssertEqual(store.backups.referencedImagePaths(), .scanned(["diagram.png"]))
+        XCTAssertEqual(store.backups.referencedRTFDPaths(), .scanned(["notes.rtfd"]))
+        XCTAssertEqual(store.backups.referencedSecretIDs(), .scanned([secret.id]))
+
+        // Full restore from the directory backup must succeed and restore the pre-merge payload.
+        let restore = store.restoreLibrary(fromBackup: safetyEntry.url)
+        XCTAssertEqual(restore.outcome, .saved)
+        XCTAssertEqual(
+            store.loadSnippets().first { $0.triggerKeyword == ":big" }?.replacementText.count,
+            half
+        )
+
+        // Selective restore from the rolling directory backup must also succeed.
+        let selective = store.restoreSnippets(fromBackup: rollingEntry.url, snippetIDs: [bigSnippet.id])
+        XCTAssertEqual(selective.outcome, .saved)
+        XCTAssertEqual(
+            store.loadSnippets().first { $0.triggerKeyword == ":big" }?.replacementText.first,
+            "a"
+        )
     }
 
     func testAdditiveOrUnchangedMergeImportStaysOnRollingBackups() throws {

@@ -1402,7 +1402,14 @@ extension SnippetStore {
                 lock.lock()
                 let currentGroups = _cachedGroups ?? loadGroupsUnlocked()
                 lock.unlock()
-                localBackup = try backups.backUp(Self.encodeLibrary(currentGroups), kind: .localBeforeLink).url
+                if libraryLocation.isDirectory {
+                    localBackup = try backUpDirectoryDocument(
+                        SnippetDocument(groups: currentGroups),
+                        kind: .localBeforeLink
+                    ).url
+                } else {
+                    localBackup = try backups.backUp(Self.encodeLibrary(currentGroups), kind: .localBeforeLink).url
+                }
             } catch {
                 DevTypeLog.store.error(
                     "[Store] No local backup before linking \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -1463,8 +1470,11 @@ extension SnippetStore {
             if existingRead.directoryWasPresent {
                 do {
                     if let existingDoc = existingRead.document {
-                        let existingBytes = try Self.encodeLibrary(existingDoc.transactionGroups)
-                        priorPerGroupBackup = try backups.backUp(existingBytes, kind: kind).url
+                        let copy = try backUpDirectoryDocument(existingDoc, kind: kind)
+                        priorPerGroupBackup = copy.url
+                        if copy.created, kind.isCappedSafety {
+                            backups.schedulePrune()
+                        }
                     } else {
                         priorPerGroupBackup = try backups.preserve(fileAt: packageURL, bytes: nil, kind: kind)?.url
                     }
@@ -1542,8 +1552,7 @@ extension SnippetStore {
                 if existingRead.directoryWasPresent {
                     do {
                         if let existingDoc = existingRead.document {
-                            let existingBytes = try Self.encodeLibrary(existingDoc.transactionGroups)
-                            let copy = try self.backups.backUp(existingBytes, kind: kind)
+                            let copy = try self.backUpDirectoryDocument(existingDoc, kind: kind)
                             backupURL = copy.url
                             if copy.created, kind.isCappedSafety {
                                 self.backups.schedulePrune()

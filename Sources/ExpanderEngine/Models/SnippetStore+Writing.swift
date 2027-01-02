@@ -262,6 +262,19 @@ extension SnippetStore {
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 
+    /// Writes a directory-format (`.bak.dir`) backup when `document`'s monolithic JSON exceeds
+    /// `LibraryBackupStore.maximumBackupBytes`, keeping flat `.bak.json` backups at or under 64 MiB.
+    func backUpDirectoryDocument(
+        _ document: SnippetDocument,
+        kind: LibraryBackupStore.Kind
+    ) throws -> (url: URL, created: Bool) {
+        let monolithic = try Self.encodeLibrary(document.transactionGroups)
+        if monolithic.count > LibraryBackupStore.maximumBackupBytes {
+            return try backups.backUpDirectory(document, kind: kind)
+        }
+        return try backups.backUp(monolithic, kind: kind)
+    }
+
     private func writeDirectoryGroupsToDisk(
         _ groups: [SnippetGroup],
         force: Bool,
@@ -311,19 +324,20 @@ extension SnippetStore {
                 return
             }
 
-            // Snapshot the previous on-disk directory library as a compact backup envelope.
+            // Snapshot the previous on-disk directory library as a flat backup when <= 64 MiB,
+            // or a per-group directory backup bundle when larger.
             // Already inside the coordinated write of `actualRoot`: a nested coordinated read
             // of a child file deadlocks against this claim.
             let previousRead = LibraryDirectoryFormat.readDirectory(at: actualRoot, coordinated: false)
-            let previousSnapshotData = previousRead.document.flatMap { try? Self.encodeLibrary($0.transactionGroups) }
+            let previousDocument = previousRead.document
 
             var backupFailure: String?
             switch requirement {
             case .required(let kind):
                 if previousRead.directoryWasPresent {
                     do {
-                        if let previousSnapshotData, !previousSnapshotData.isEmpty {
-                            let copy = try self.backups.backUp(previousSnapshotData, kind: kind)
+                        if let previousDocument {
+                            let copy = try self.backUpDirectoryDocument(previousDocument, kind: kind)
                             backupURL = copy.url
                             if copy.created, kind.isCappedSafety {
                                 self.backups.schedulePrune()
@@ -340,9 +354,9 @@ extension SnippetStore {
                     }
                 }
             case .rolling:
-                if let previousSnapshotData, !previousSnapshotData.isEmpty {
+                if let previousDocument {
                     do {
-                        let copy = try self.backups.backUp(previousSnapshotData, kind: .save)
+                        let copy = try self.backUpDirectoryDocument(previousDocument, kind: .save)
                         backupURL = copy.url
                         if copy.created { self.backups.schedulePrune() }
                     } catch {
