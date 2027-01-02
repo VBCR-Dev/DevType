@@ -54,11 +54,14 @@ public struct ProactiveCompletionContextAssembler: Sendable {
     public static let maxRepetitionHints = 2
 
     private let axPrefixReader: @Sendable (pid_t?) -> String?
+    private let privacyGate: ProactivePrivacyGate
 
     public init(
-        axPrefixReader: @escaping @Sendable (pid_t?) -> String? = ProactiveCompletionContextAssembler.readAXPrefixBeforeCaret
+        axPrefixReader: @escaping @Sendable (pid_t?) -> String? = ProactiveCompletionContextAssembler.readAXPrefixBeforeCaret,
+        privacyGate: ProactivePrivacyGate = ProactivePrivacyGate()
     ) {
         self.axPrefixReader = axPrefixReader
+        self.privacyGate = privacyGate
     }
 
     public func assemble(
@@ -69,21 +72,57 @@ public struct ProactiveCompletionContextAssembler: Sendable {
         allowAXEnrichment: Bool = true
     ) -> ProactiveCompletionContext {
         let boundedTypedTail = String(typedTail.suffix(Self.maxPrefixCharacters))
+        let preAXAppDecision = privacyGate.evaluateProactiveAppAndDomain(
+            bundleID: frontmostContext.bundleID,
+            browserURL: frontmostContext.browserURL
+        )
+        let preAXTextDecision = privacyGate.evaluateText([
+            boundedTypedTail,
+            frontmostContext.windowTitle,
+            frontmostContext.browserURL
+        ])
+        guard preAXAppDecision.isAllowed, preAXTextDecision.isAllowed else {
+            return ProactiveCompletionContext(
+                typedTail: "",
+                axPrefix: nil,
+                effectivePrefix: "",
+                bundleID: frontmostContext.bundleID,
+                windowTitle: nil,
+                browserURL: nil,
+                snippetHints: [],
+                repetitionHints: []
+            )
+        }
+
         let rawAXPrefix = allowAXEnrichment ? axPrefixReader(frontmostContext.processID) : nil
         let boundedAXPrefix = rawAXPrefix.flatMap { text -> String? in
             return text.isEmpty ? nil : String(text.suffix(Self.maxPrefixCharacters))
         }
 
         let effectivePrefix = Self.effectivePrefix(typedTail: boundedTypedTail, axPrefix: boundedAXPrefix)
+        guard privacyGate.evaluateText([boundedAXPrefix, effectivePrefix]).isAllowed else {
+            return ProactiveCompletionContext(
+                typedTail: "",
+                axPrefix: nil,
+                effectivePrefix: "",
+                bundleID: frontmostContext.bundleID,
+                windowTitle: nil,
+                browserURL: nil,
+                snippetHints: [],
+                repetitionHints: []
+            )
+        }
 
         let snippetHints = Self.selectSnippetHints(
             for: effectivePrefix,
             bundleID: frontmostContext.bundleID,
-            snippets: snippets
+            snippets: snippets,
+            privacyGate: privacyGate
         )
         let repetitionHints = Self.selectRepetitionHints(
             for: effectivePrefix,
-            candidates: repetitionCandidates
+            candidates: repetitionCandidates,
+            privacyGate: privacyGate
         )
 
         return ProactiveCompletionContext(
@@ -211,7 +250,8 @@ public struct ProactiveCompletionContextAssembler: Sendable {
     private static func selectSnippetHints(
         for prefix: String,
         bundleID: String?,
-        snippets: [SnippetModel]
+        snippets: [SnippetModel],
+        privacyGate: ProactivePrivacyGate
     ) -> [ProactiveCompletionSnippetHint] {
         let queryTokens = tokenize(String(prefix.suffix(160)))
         guard !queryTokens.isEmpty else { return [] }
@@ -228,7 +268,7 @@ public struct ProactiveCompletionContextAssembler: Sendable {
                 continue
             }
             let body = snippet.replacementText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { continue }
+            guard !body.isEmpty, privacyGate.evaluateText(body).isAllowed else { continue }
 
             let candidateTokens = tokenize("\(snippet.triggerKeyword) \(snippet.title) \(snippet.label) \(body)")
             let overlap = queryTokens.intersection(candidateTokens).count
@@ -266,7 +306,8 @@ public struct ProactiveCompletionContextAssembler: Sendable {
 
     private static func selectRepetitionHints(
         for prefix: String,
-        candidates: [String]
+        candidates: [String],
+        privacyGate: ProactivePrivacyGate
     ) -> [String] {
         let queryTokens = tokenize(String(prefix.suffix(120)))
         guard !queryTokens.isEmpty else { return [] }
@@ -274,7 +315,7 @@ public struct ProactiveCompletionContextAssembler: Sendable {
         var scored: [(score: Int, phrase: String)] = []
         for raw in candidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
+            guard !trimmed.isEmpty, privacyGate.evaluateText(trimmed).isAllowed else { continue }
             let overlap = queryTokens.intersection(tokenize(trimmed)).count
             guard overlap > 0 else { continue }
             scored.append((overlap, String(trimmed.prefix(maxSnippetBodyCharacters))))

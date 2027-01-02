@@ -54,7 +54,7 @@ public actor AITransformRouter: AITransformBackend {
     private let laneCoordinator = TransformLaneCoordinator()
     private let styleMemoryStore: WritingStyleMemoryStore
     private let frontmostBundleIDProvider: @Sendable () -> String?
-    private let secretLedger: RecentSecretFingerprintLedger
+    let secretLedger: RecentSecretFingerprintLedger
     let appRuleStore: AppRuleStore
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
@@ -91,7 +91,7 @@ public actor AITransformRouter: AITransformBackend {
 
     /// Names the page a browser is showing, so the built-in banking and medical site rule applies
     /// to every request without each caller having to pass the page along.
-    private nonisolated let pageHostResolver: AISourcePageHostResolver
+    nonisolated let pageHostResolver: AISourcePageHostResolver
 
     /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
     /// or Home sandbox) waits on a cold local availability probe before falling back while

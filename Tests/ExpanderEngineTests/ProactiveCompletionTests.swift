@@ -80,6 +80,20 @@ final class ProactiveCompletionPreferencesTests: XCTestCase {
         XCTAssertTrue(AIPreferences.proactiveCompletionAllowlistIsUnreadable)
         XCTAssertFalse(AIPreferences.isProactiveCompletionAllowed(bundleID: "com.apple.Notes"))
     }
+
+    func testBuiltInPasswordManagersAreRejectedByDefaultUnlessExplicitlyAllowlisted() {
+        for passwordManager in AppRuleStore.defaultBlockedBundleIDs {
+            XCTAssertFalse(
+                AIPreferences.isProactiveCompletionAllowed(bundleID: passwordManager),
+                "Expected \(passwordManager) to be blocked by default"
+            )
+        }
+
+        // Explicit user allowlist override permits proactive completion for that app.
+        AIPreferences.addProactiveCompletionAllowlistApp("com.1password.1password")
+        XCTAssertTrue(AIPreferences.isProactiveCompletionAllowed(bundleID: "com.1password.1password"))
+        XCTAssertFalse(AIPreferences.isProactiveCompletionAllowed(bundleID: "com.apple.passwords"))
+    }
 }
 
 final class ProactiveCompletionContractAndAssemblerTests: XCTestCase {
@@ -260,6 +274,87 @@ final class ProactiveCompletionContractAndAssemblerTests: XCTestCase {
         XCTAssertFalse(context.snippetHints.contains { $0.trigger == ";tok" })
         XCTAssertEqual(context.repetitionHints, ["deployment checklist verified"])
     }
+
+    func testAssemblerSkipsAXReadForPasswordManagersSensitiveDomainsAndSecrets() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-assembler-privacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let ledger = RecentSecretFingerprintLedger()
+        ledger.record(secret: "TouchIDVaultSecret_2026")
+        let gate = ProactivePrivacyGate(appRuleStore: ruleStore, secretLedger: ledger)
+
+        let axCalls = LockedBox(0)
+        let assembler = ProactiveCompletionContextAssembler(
+            axPrefixReader: { _ in
+                axCalls.withValue { $0 += 1 }
+                return "Should never be read from AX"
+            },
+            privacyGate: gate
+        )
+
+        // 1. Password manager skips AX reading and produces empty context.
+        let pmContext = assembler.assemble(
+            typedTail: "My vault note ",
+            frontmostContext: EventTapEngine.FrontmostContext(
+                bundleID: "com.1password.1password",
+                processID: 101
+            ),
+            snippets: [],
+            allowAXEnrichment: true
+        )
+        XCTAssertTrue(pmContext.effectivePrefix.isEmpty)
+        XCTAssertNil(pmContext.axPrefix)
+        XCTAssertEqual(axCalls.withValue { $0 }, 0)
+
+        // 2. Sensitive banking domain skips AX reading.
+        let bankContext = assembler.assemble(
+            typedTail: "Transfer to savings ",
+            frontmostContext: EventTapEngine.FrontmostContext(
+                bundleID: "com.apple.Safari",
+                processID: 102,
+                browserURL: "https://secure.chase.com/accounts"
+            ),
+            snippets: [],
+            allowAXEnrichment: true
+        )
+        XCTAssertTrue(bankContext.effectivePrefix.isEmpty)
+        XCTAssertEqual(axCalls.withValue { $0 }, 0)
+
+        // 3. Recorded Touch ID secret in typedTail skips AX reading.
+        let secretTailContext = assembler.assemble(
+            typedTail: "Token is TouchIDVaultSecret_2026 ",
+            frontmostContext: EventTapEngine.FrontmostContext(
+                bundleID: "com.apple.Notes",
+                processID: 103
+            ),
+            snippets: [],
+            allowAXEnrichment: true
+        )
+        XCTAssertTrue(secretTailContext.effectivePrefix.isEmpty)
+        XCTAssertEqual(axCalls.withValue { $0 }, 0)
+
+        // 4. Pasted secret returned by AX reader is discarded after assembly.
+        let axSecretAssembler = ProactiveCompletionContextAssembler(
+            axPrefixReader: { _ in
+                "Pasted secret TouchIDVaultSecret_2026 in editor "
+            },
+            privacyGate: gate
+        )
+        let axSecretContext = axSecretAssembler.assemble(
+            typedTail: "in editor ",
+            frontmostContext: EventTapEngine.FrontmostContext(
+                bundleID: "com.apple.Notes",
+                processID: 104
+            ),
+            snippets: [],
+            allowAXEnrichment: true
+        )
+        XCTAssertTrue(axSecretContext.effectivePrefix.isEmpty)
+        XCTAssertNil(axSecretContext.axPrefix)
+    }
 }
 
 final class ProactiveCompletionSchedulerAndRouterTests: XCTestCase {
@@ -427,6 +522,168 @@ final class ProactiveCompletionSchedulerAndRouterTests: XCTestCase {
 
         XCTAssertEqual(firstResult, .failure(.discarded))
         XCTAssertEqual(secondResult, .success("for tomorrow's standup."))
+    }
+
+    func testRouterBlocksSecretsPasswordManagersAndSensitiveDomainsWithoutCallingBackend() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-proactive-privacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let ledger = RecentSecretFingerprintLedger()
+        ledger.record(secret: "TouchIDExpandedSecret_99")
+
+        let localBackend = ProactiveStubBackend(backendID: "local.http", available: true, reply: "should never run.")
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .localLLM },
+            secretLedger: ledger,
+            appRuleStore: ruleStore
+        )
+
+        // 1. Touch ID secret in effectivePrefix
+        let touchIDResult = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "Use TouchIDExpandedSecret_99 ",
+                effectivePrefix: "Use TouchIDExpandedSecret_99 ",
+                bundleID: "com.apple.Notes"
+            )
+        )
+        XCTAssertEqual(touchIDResult, .failure(.egressBlocked(.recentTouchIDSecret)))
+
+        // 2. PEM private key header in effectivePrefix
+        let pemResult = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+                effectivePrefix: "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+                bundleID: "com.apple.Notes"
+            )
+        )
+        XCTAssertEqual(pemResult, .failure(.egressBlocked(.privateKey)))
+
+        // 3. High-entropy API token in effectivePrefix
+        let tokenResult = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "API_KEY=sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 ",
+                effectivePrefix: "API_KEY=sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 ",
+                bundleID: "com.apple.Notes"
+            )
+        )
+        XCTAssertEqual(tokenResult, .failure(.egressBlocked(.highEntropyCredential)))
+
+        // 4. Secret in windowTitle
+        let windowSecretResult = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "Hello ",
+                effectivePrefix: "Hello ",
+                bundleID: "com.apple.Notes",
+                windowTitle: "Notes - TouchIDExpandedSecret_99"
+            )
+        )
+        XCTAssertEqual(windowSecretResult, .failure(.egressBlocked(.recentTouchIDSecret)))
+
+        // 5. Sensitive banking and medical domains in browserURL
+        for sensitiveURL in [
+            "https://secure.chase.com/accounts",
+            "https://portal.mychart.com/visits"
+        ] {
+            let domainResult = await router.completeProactively(
+                context: ProactiveCompletionContext(
+                    typedTail: "Please send ",
+                    effectivePrefix: "Please send ",
+                    bundleID: "com.apple.Safari",
+                    browserURL: sensitiveURL
+                )
+            )
+            XCTAssertEqual(domainResult, .failure(.egressBlocked(.appPolicyLocalOnly)), sensitiveURL)
+        }
+
+        // 6. Built-in password manager bundle ID
+        let pmResult = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "Account recovery ",
+                effectivePrefix: "Account recovery ",
+                bundleID: "com.apple.passwords"
+            )
+        )
+        XCTAssertEqual(pmResult, .failure(.egressBlocked(.appPolicyBlocked)))
+
+        XCTAssertEqual(localBackend.callCount, 0)
+    }
+
+    func testRouterScrubsPIIBeforeLocalHTTPDispatchAndAllowsSafeProse() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-proactive-localhttp-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let localHTTPBackend = ProactiveStubBackend(
+            backendID: "local.http",
+            available: true,
+            reply: "by Friday afternoon."
+        )
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: localHTTPBackend,
+            providerModeProvider: { .localLLM },
+            secretLedger: RecentSecretFingerprintLedger(),
+            appRuleStore: ruleStore
+        )
+
+        let result = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "Please email alice@example.com the update ",
+                effectivePrefix: "Please email alice@example.com the update ",
+                bundleID: "com.apple.Notes"
+            )
+        )
+
+        XCTAssertEqual(result, .success("by Friday afternoon."))
+        XCTAssertEqual(localHTTPBackend.callCount, 1)
+        let dispatchedInput = localHTTPBackend.lastRequest?.input ?? ""
+        XCTAssertFalse(dispatchedInput.contains("alice@example.com"))
+        XCTAssertTrue(dispatchedInput.contains("[[DT_EMAIL_1]]"))
+    }
+
+    func testRouterRejectsSimulatedModelEchoOfSecretBeforeReturning() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-proactive-echo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let ledger = RecentSecretFingerprintLedger()
+        ledger.record(secret: "SimulatedEchoSecret_42")
+
+        let leakyBackend = ProactiveStubBackend(
+            backendID: "local.http",
+            available: true,
+            reply: "using SimulatedEchoSecret_42 right away."
+        )
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: leakyBackend,
+            providerModeProvider: { .localLLM },
+            secretLedger: ledger,
+            appRuleStore: ruleStore
+        )
+
+        let result = await router.completeProactively(
+            context: ProactiveCompletionContext(
+                typedTail: "Please finish the deploy ",
+                effectivePrefix: "Please finish the deploy ",
+                bundleID: "com.apple.Notes"
+            )
+        )
+
+        XCTAssertEqual(result, .failure(.egressBlocked(.recentTouchIDSecret)))
+        XCTAssertEqual(leakyBackend.callCount, 1)
     }
 }
 

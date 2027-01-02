@@ -26,7 +26,8 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
         appRuleStore: AppRuleStore? = nil,
         voiceDictionaryProvider: @escaping @Sendable () -> [String: String] = { [:] },
         isSecureEventInputEnabled: @escaping @Sendable () -> Bool = { false },
-        isSecureFieldFocused: @escaping @Sendable () -> Bool = { false }
+        isSecureFieldFocused: @escaping @Sendable () -> Bool = { false },
+        secretLedger: RecentSecretFingerprintLedger = RecentSecretFingerprintLedger()
     ) -> WritingStyleMemoryStore {
         let rules = appRuleStore ?? AppRuleStore(
             fileURL: tempDir.appendingPathComponent("app-rules-\(UUID().uuidString).json")
@@ -37,7 +38,8 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
             appRuleStore: rules,
             voiceDictionaryProvider: voiceDictionaryProvider,
             isSecureEventInputEnabled: isSecureEventInputEnabled,
-            isSecureFieldFocused: isSecureFieldFocused
+            isSecureFieldFocused: isSecureFieldFocused,
+            secretLedger: secretLedger
         )
     }
 
@@ -210,6 +212,76 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
         normalStore.setPaused(false)
         XCTAssertTrue(normalStore.recordRepeatedPhrase("Please let me know if that works"))
         XCTAssertEqual(normalStore.storedPhrases().count, 1)
+    }
+
+    func testProactivePrivacyGateBlocksPasswordManagersBlockAIAppsAndSecretsFromPersisting() {
+        let appRules = AppRuleStore(fileURL: tempDir.appendingPathComponent("rules-privacy-gate.json"))
+        appRules.setAIEgressPolicy(.blockAI, for: "com.example.blockedai")
+
+        let ledger = RecentSecretFingerprintLedger()
+        ledger.record(secret: "correct horse battery staple")
+
+        let store = makeStore(
+            fileName: "privacy-gate-style.enc",
+            appRuleStore: appRules,
+            secretLedger: ledger
+        )
+
+        // Built-in password managers are blocked by default without manual muting.
+        for passwordManager in AppRuleStore.defaultBlockedBundleIDs {
+            XCTAssertFalse(store.canCapture(bundleID: passwordManager), passwordManager)
+            XCTAssertFalse(
+                store.recordRepeatedPhrase("Thanks for sending the update", bundleID: passwordManager),
+                passwordManager
+            )
+            XCTAssertFalse(
+                store.recordAcceptedTransform(output: "Thanks for sending the update", bundleID: passwordManager),
+                passwordManager
+            )
+        }
+
+        // Apps with .blockAI policy cannot capture style memory.
+        XCTAssertFalse(store.canCapture(bundleID: "com.example.blockedai"))
+        XCTAssertFalse(store.recordVocabularyTerm("Kubernetes", bundleID: "com.example.blockedai"))
+        XCTAssertFalse(
+            store.recordRepeatedPhrase("Please review the attached draft", bundleID: "com.example.blockedai")
+        )
+        XCTAssertFalse(
+            store.recordAcceptedTransform(output: "Please review the attached draft", bundleID: "com.example.blockedai")
+        )
+
+        // Recorded Touch ID secrets, private keys, and high-entropy credentials never persist.
+        XCTAssertFalse(
+            store.recordRepeatedPhrase("correct horse battery staple", bundleID: "com.apple.Notes")
+        )
+        XCTAssertFalse(
+            store.recordAcceptedTransform(output: "correct horse battery staple", bundleID: "com.apple.Notes")
+        )
+        XCTAssertFalse(
+            store.recordVocabularyTerm("correct horse battery staple", bundleID: "com.apple.Notes")
+        )
+        XCTAssertFalse(
+            store.recordAcceptedTransform(
+                output: "-----BEGIN OPENSSH PRIVATE KEY-----\nPlease review the attached draft",
+                bundleID: "com.apple.Notes"
+            )
+        )
+        XCTAssertFalse(
+            store.recordRepeatedPhrase(
+                "Use key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456 now",
+                bundleID: "com.apple.Notes"
+            )
+        )
+        XCTAssertFalse(
+            store.recordAcceptedTransform(
+                output: "Token ghp_1234567890abcdefghijklmnopqrstuvwxyz ready",
+                bundleID: "com.apple.Notes"
+            )
+        )
+
+        XCTAssertTrue(store.storedPhrases().isEmpty)
+        XCTAssertTrue(store.resolvedVocabulary().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.archiveURL.path))
     }
 
     // MARK: - Reset & Salt Rotation

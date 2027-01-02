@@ -626,7 +626,9 @@ public enum AIPreferences {
             allowlist = decoded.filter { !$0.isEmpty }
         }
 
-        if allowlist.isEmpty { return true }
+        if allowlist.isEmpty {
+            return !AppRuleStore.isDefaultBlockedBundleID(bundleID)
+        }
         guard !bundleID.isEmpty else { return false }
         return allowlist.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
