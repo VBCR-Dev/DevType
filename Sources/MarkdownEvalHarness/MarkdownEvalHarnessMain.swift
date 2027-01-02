@@ -24,15 +24,19 @@ struct MarkdownEvalHarnessMain {
         }
 
         let commonMarkCases: [CommonMarkSpecCase]
+        let gfmSpecCases: [CommonMarkSpecCase]
         let gfmFixtures: MarkdownExtensionFixtureSet
         let mermaidFixtures: MarkdownExtensionFixtureSet
+        let mermaidXSSFixtures: MermaidXSSFixtureSet
         let docsFiles: [MarkdownDocsFile]?
         let baseline: MarkdownEvalBaseline
 
         do {
             commonMarkCases = try MarkdownEvalCorpus.loadBundledCommonMarkSpec()
+            gfmSpecCases = try MarkdownEvalCorpus.loadBundledGFMSpec()
             gfmFixtures = try MarkdownEvalCorpus.loadBundledGFMFixtures()
             mermaidFixtures = try MarkdownEvalCorpus.loadBundledMermaidFixtures()
+            mermaidXSSFixtures = try MarkdownEvalCorpus.loadBundledMermaidXSSFixtures()
             if !options.docsDirectoryPaths.isEmpty {
                 let urls = options.docsDirectoryPaths.map { URL(fileURLWithPath: $0) }
                 docsFiles = try MarkdownEvalCorpus.discoverDocsFiles(in: urls)
@@ -58,7 +62,10 @@ struct MarkdownEvalHarnessMain {
         if options.verifyMermaidWebView {
             let session = MermaidWebViewEvaluator.Session()
             webViewSession = session
-            mermaidWebViewSummary = session.evaluate(cases: mermaidFixtures.cases)
+            mermaidWebViewSummary = session.evaluate(
+                cases: mermaidFixtures.cases,
+                xssCases: mermaidXSSFixtures.cases
+            )
         } else {
             webViewSession = nil
             mermaidWebViewSummary = nil
@@ -71,6 +78,7 @@ struct MarkdownEvalHarnessMain {
         if let session = webViewSession {
             scorecard = MarkdownEvalRunner.run(
                 commonMarkCases: commonMarkCases,
+                gfmSpecCases: gfmSpecCases,
                 gfmCases: gfmFixtures.cases,
                 mermaidCases: mermaidFixtures.cases,
                 docsFiles: docsFiles,
@@ -88,6 +96,7 @@ struct MarkdownEvalHarnessMain {
         } else {
             scorecard = MarkdownEvalRunner.run(
                 commonMarkCases: commonMarkCases,
+                gfmSpecCases: gfmSpecCases,
                 gfmCases: gfmFixtures.cases,
                 mermaidCases: mermaidFixtures.cases,
                 docsFiles: docsFiles,

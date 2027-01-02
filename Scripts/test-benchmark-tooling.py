@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = ROOT / "docs" / "benchmarks" / "release-baseline.json"
-HOSTED_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "hosted-macos-26-baseline.json"
+HOSTED_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "hosted-ci-baseline.json"
 LIVE_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "live-expansion-baseline.json"
 CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
 RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
@@ -395,6 +395,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -706,7 +707,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertNotIn("run-benchmarks", pr_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", pr_body)
         self.assertIn("--tier pr", pr_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", pr_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", pr_body)
         self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', pr_body)
         self.assertIn("--strict-new", pr_body)
         self.assertIn("--max-retries 1", pr_body)
@@ -724,14 +725,15 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )
         self.assertIn("--tier full", full_body)
         self.assertNotIn("--compare-base-ref", full_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", full_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", full_body)
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
 
     def test_blocking_markdown_benchmark_job_and_history_archiving_in_ci(self) -> None:
-        # The Markdown gate is blocking (no continue-on-error: true) and enforces
-        # --forbid-provisional; benchmark-markdown-history archives main pushes with
-        # continue-on-error: true bookkeeping.
+        # The Markdown gate is blocking (no continue-on-error: true), uses paired PR
+        # comparison on pull_request events, and enforces --forbid-provisional;
+        # benchmark-markdown-history archives main pushes and workflow_dispatch without
+        # masking push failures via continue-on-error: true.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split(
             "\n  benchmark-markdown-history:\n", 1
@@ -746,7 +748,10 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", md_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", md_body)
         self.assertIn("--tier markdown", md_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", md_body)
+        self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', md_body)
+        self.assertIn("if: github.event_name == 'pull_request'", md_body)
+        self.assertIn("if: github.event_name != 'pull_request'", md_body)
         self.assertIn("--output .build/benchmark-report-markdown.json", md_body)
         self.assertIn("--strict-new", md_body)
         self.assertIn("--forbid-provisional", md_body)
@@ -757,9 +762,14 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )[0]
         hist_header = hist_body.split("\n    steps:\n", 1)[0]
         self.assertIn("needs: [benchmark-markdown]", hist_header)
-        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", hist_header)
-        self.assertIn("continue-on-error: true", hist_header)
+        self.assertIn("github.ref == 'refs/heads/main'", hist_header)
+        self.assertIn("github.event_name == 'workflow_dispatch'", hist_header)
+        self.assertIn("github.event_name == 'push'", hist_header)
+        self.assertNotIn("continue-on-error: true", hist_header)
         self.assertIn("contents: write", hist_header)
+        self.assertIn("id: checkout_history", hist_body)
+        self.assertIn("CHECKOUT_HISTORY_OUTCOME: ${{ steps.checkout_history.outcome }}", hist_body)
+        self.assertIn('rm -rf "${HIST_DIR}"', hist_body)
         self.assertIn("Scripts/publish-markdown-benchmark-history.py", hist_body)
         self.assertIn("benchmark-history", hist_body)
 
@@ -774,8 +784,8 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             "markdown.large_doc_preview",
             "markdown.large_doc_preview_html",
             "markdown.rich_doc_preview_html",
-            "markdown.docs_corpus_preview_41",
-            "markdown.docs_corpus_preview_html_42",
+            "markdown.docs_corpus_preview",
+            "markdown.docs_corpus_preview_html",
             "markdown.webview_mermaid_preview_render",
             "markdown.webview_mermaid_multi_diagram_render",
         )
@@ -951,6 +961,87 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", workflow)
         self.assertIn('--markdown-summary "${GITHUB_STEP_SUMMARY}"', workflow)
 
+    def test_live_compatibility_workflow_gates_five_surfaces_and_safari_harness(self) -> None:
+        workflow = (ROOT / ".github/workflows/live-compatibility.yml").read_text(encoding="utf-8")
+        self.assertIn("schedule:", workflow)
+        self.assertIn("branches: [main]", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("run-live-compat", workflow)
+        self.assertIn("vars.BASELINE_BENCH_RUNNER == 'true'", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]", workflow)
+        self.assertIn("DEVTYPE_ISOLATED_BENCH_RUNNER", workflow)
+        self.assertIn("appkit,safari-webkit,chromium,terminal,ide-electron", workflow)
+        self.assertIn("./Scripts/safari-harness.sh", workflow)
+        self.assertIn("live-compatibility-baseline-bench", workflow)
+        self.assertIn("live-compatibility-safari-harness", workflow)
+
+    def test_live_compatibility_workflow_runs_safari_harness_on_automatic_triggers(self) -> None:
+        workflow = (ROOT / ".github/workflows/live-compatibility.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name != 'workflow_dispatch' || inputs.run_safari_harness\n", workflow
+        )
+        self.assertNotIn("inputs.run_safari_harness != false", workflow)
+
+    def test_release_gate_names_its_surfaces_for_both_the_run_and_the_comparison(self) -> None:
+        workflow = (ROOT / ".github/workflows/baseline-benchmark.yml").read_text(encoding="utf-8")
+        self.assertIn("BENCH_SURFACES: appkit,safari-webkit,chromium\n", workflow)
+        self.assertEqual(workflow.count('--surfaces "${BENCH_SURFACES}"'), 2)
+
+    def _check_live(self, metrics: dict, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="devtype-live-check-") as directory:
+            current_path = Path(directory) / "current.json"
+            current_path.write_text(json.dumps({"metrics": metrics}), encoding="utf-8")
+            return subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(LIVE_BASELINE_PATH),
+                    "--current",
+                    str(current_path),
+                    "--strict-new",
+                    *extra_args,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+    def test_surfaces_filter_requires_only_the_surfaces_that_ran(self) -> None:
+        baseline = json.loads(LIVE_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        ran = {
+            metric_id: {"suite": entry["suite"], "measured_ms": entry["baseline_ms"]}
+            for metric_id, entry in baseline.items()
+            if metric_id.split(".")[1] in ("appkit", "safari-webkit", "chromium")
+        }
+        surfaces = ("--surfaces", "appkit,safari-webkit,chromium")
+
+        unfiltered = self._check_live(ran)
+        self.assertEqual(unfiltered.returncode, 1, unfiltered.stdout + unfiltered.stderr)
+        self.assertIn("missing from current report", unfiltered.stdout)
+
+        filtered = self._check_live(ran, *surfaces)
+        self.assertEqual(filtered.returncode, 0, filtered.stdout + filtered.stderr)
+        self.assertIn("51 metrics verified", filtered.stdout)
+
+        # A row missing from a surface that did run still fails.
+        incomplete = dict(ran)
+        del incomplete["live.chromium.s1_plain_text.total_p50"]
+        self.assertEqual(self._check_live(incomplete, *surfaces).returncode, 1)
+
+        # A misspelled surface must not silently check nothing.
+        self.assertEqual(self._check_live(ran, "--surfaces", "appkit,safari").returncode, 2)
+
+    def test_live_expansion_baseline_covers_all_five_surfaces(self) -> None:
+        data = json.loads(LIVE_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = data["metrics"]
+        for surface in ("appkit", "safari-webkit", "chromium", "terminal", "ide-electron"):
+            self.assertIn(f"live.{surface}.s1_plain_text.total_p50", metrics)
+            self.assertIn(f"live.{surface}.stage.paste_hold_p90", metrics)
+        self.assertEqual(len(metrics), 85)
+
     def test_baseline_bench_script_refuses_live_without_isolated_runner_env(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "DEVTYPE_ISOLATED_BENCH_RUNNER"}
         result = subprocess.run(
@@ -1013,6 +1104,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
         "BrowserAXURLBenchmarkTests",
+        "CloudAITransformBenchmarkTests",
         "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FillInMacroBenchmarkTests",
@@ -1130,6 +1222,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -1572,6 +1665,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -1768,7 +1862,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             # A calibration may add rows a new benchmark emits, never drop one.
             self.assertGreaterEqual(len(baseline["metrics"]), 103, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 23, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 24, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -2099,7 +2193,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite,
         # plus VoiceSynthesisBenchmarkTests and 4 dedicated hot-path suites
         # (AppRulePacing, BrowserAXURL, DeadKeyTap, FillInMacro).
-        self.assertEqual(len(mapping), 23)
+        self.assertEqual(len(mapping), 24)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",
@@ -2677,7 +2771,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "Package.swift",
             "Scripts/run-benchmarks.sh",
             "Sources/ExpanderEngine/Models/SnippetModel.swift",
-            "docs/benchmarks/hosted-macos-26-baseline.json",
+            "docs/benchmarks/hosted-ci-baseline.json",
             ".github/workflows/ci.yml",
         ):
             shared = router.route_paths([shared_path])

@@ -14,6 +14,7 @@ final class FillInHistoryStore {
             case text
             case area
             case popup([String])
+            case date(String)
             case part
             case conditional([String])
 
@@ -25,6 +26,8 @@ final class FillInHistoryStore {
                     self = .area
                 case .popup(let options):
                     self = .popup(options)
+                case .date(let format):
+                    self = .date(format)
                 case .part:
                     self = .part
                 case .conditional(let options):
@@ -159,13 +162,17 @@ final class FillInHistoryStore {
         let payload = entries.map { PersistedEntry(key: $0.key, values: $0.value) }
         guard let data = try? JSONEncoder().encode(payload) else { return }
         do {
-            try data.write(to: storageURL, options: [.atomic])
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
+            // Owner-only before any value is written. Changing the mode afterwards would leave the
+            // values readable in between, and for good if that change failed.
+            try FilePermissions.atomicWrite(data, to: storageURL)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? storageURL.setResourceValues(values)
         } catch {
             // Local-first best-effort persistence; session cache remains authoritative.
+            DevTypeLog.store.error(
+                "Fill-in history write failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
         }
     }
 }

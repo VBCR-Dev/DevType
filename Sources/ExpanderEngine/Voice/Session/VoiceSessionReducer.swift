@@ -152,11 +152,26 @@ public enum VoiceSessionReducer {
             commands.append(.notifyHUD(phase: state.phase))
             commands.append(.persistManifest(phase: state.phase))
 
+        case (.capturing(.handsFree), .lockInHandsFree):
+            return .success(commands)
+
         case (.capturing, .stopCapture):
             state.phase = .finalizingAudio
             commands.append(.finalizeAudioCapture)
             commands.append(.notifyHUD(phase: .finalizingAudio))
             commands.append(.persistManifest(phase: .finalizingAudio))
+
+        // Automatic capture stops (duration limit or input interruption) can transition
+        // to post-capture phases before a user's stop gesture arrives; absorb late
+        // `.stopCapture` events without faulting the in-flight session.
+        case (.finalizingAudio, .stopCapture),
+             (.recognizing, .stopCapture),
+             (.validatingRaw, .stopCapture),
+             (.correcting, .stopCapture),
+             (.validatingCorrection, .stopCapture),
+             (.readyForDelivery, .stopCapture),
+             (.delivering, .stopCapture):
+            return .success(commands)
 
         // Finalizing Audio -> Recognizing
         case (.finalizingAudio, .audioFinalized(let artifact)):
@@ -293,9 +308,17 @@ public enum VoiceSessionReducer {
             switch receipt.evidenceQuality {
             case .verifiedDirectAX, .settledUnverifiedPaste:
                 outcome = .inserted(receipt)
-            case .clipboardOnly, .targetMismatch, .secureInputRefused, .permissionDenied,
+            case .targetMismatch:
+                outcome = .savedButNotInserted(
+                    reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))",
+                    cause: .targetChanged
+                )
+            case .clipboardOnly, .secureInputRefused, .permissionDenied,
                  .timedOut, .cancelled, .failed:
-                outcome = .savedButNotInserted(reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))")
+                outcome = .savedButNotInserted(
+                    reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))",
+                    cause: .deliveryRefused
+                )
             }
             state.phase = .completed(outcome)
             commands.append(.persistReceipt(receipt))
@@ -311,7 +334,7 @@ public enum VoiceSessionReducer {
             commands.append(.cleanupResources)
 
         case (.readyForDelivery, .targetLeaseInvalidated(let reason)):
-            let outcome: SessionOutcome = .savedButNotInserted(reason: reason)
+            let outcome: SessionOutcome = .savedButNotInserted(reason: reason, cause: .targetChanged)
             state.phase = .completed(outcome)
             commands.append(.notifyHUD(phase: state.phase))
             commands.append(.persistManifest(phase: state.phase))

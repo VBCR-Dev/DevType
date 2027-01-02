@@ -1,6 +1,7 @@
 @testable import BaselineBenchCore
 import Foundation
 import TestWindowShield
+import VoiceEvalCore
 import XCTest
 
 final class BaselineBenchCoreTests: XCTestCase {
@@ -53,7 +54,9 @@ final class BaselineBenchCoreTests: XCTestCase {
         let surfaces = [
             makeSurface(id: .appkit),
             makeSurface(id: .safariWebKit),
-            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: [])
+            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .terminal, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .ideElectron, macDelivered: 0, macAttempted: 10, macSamples: [])
         ]
         let memory = MemoryMetrics(devTypeRssMB: 54.0, macOSBaselineDaemonRssMB: 19.0)
         let (updated, summary) = RegressionGate.summarize(
@@ -65,7 +68,34 @@ final class BaselineBenchCoreTests: XCTestCase {
         XCTAssertTrue(summary.gatePassed)
         XCTAssertTrue(summary.violations.isEmpty)
         XCTAssertTrue(updated.allSatisfy(\.passed))
+        XCTAssertEqual(updated.count, 5)
         XCTAssertEqual(summary.devTypeDeliveryRate, 1.0, accuracy: 0.0_001)
+    }
+
+    func testRegressionGateFailsOnTerminalAndIDEDeliveryDrop() {
+        for surfaceID in [BenchmarkSurfaceID.terminal, BenchmarkSurfaceID.ideElectron] {
+            let surfaces = [
+                makeSurface(
+                    id: surfaceID,
+                    devDelivered: 8,
+                    devAttempted: 10,
+                    macDelivered: 0,
+                    macAttempted: 10,
+                    macSamples: []
+                )
+            ]
+            let memory = MemoryMetrics(devTypeRssMB: 50.0, macOSBaselineDaemonRssMB: 20.0)
+            let verdict = RegressionGate.evaluate(
+                surfaces: surfaces,
+                memory: memory,
+                thresholds: .default
+            )
+            XCTAssertFalse(verdict.passed, "\(surfaceID.rawValue) delivery drop must fail gate")
+            XCTAssertTrue(
+                verdict.violations.contains { $0.code == "surface_delivery_rate" && $0.message.contains(surfaceID.rawValue) },
+                "expected surface_delivery_rate violation for \(surfaceID.rawValue)"
+            )
+        }
     }
 
     func testRegressionGateFailsOnDeliberateDeliveryDrop() {
@@ -127,23 +157,61 @@ final class BaselineBenchCoreTests: XCTestCase {
         XCTAssertEqual(restored?.first?["replace"] as? String, "omw")
     }
 
+    func testOptionsParseAllFiveSurfacesAndRejectUnknown() throws {
+        let defaults = try BaselineBenchOptions.parse(["--dry-run"])
+        XCTAssertEqual(defaults.command, .dryRun)
+        XCTAssertEqual(
+            defaults.surfaces,
+            [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron]
+        )
+
+        let explicit = try BaselineBenchOptions.parse([
+            "--live",
+            "--surfaces", "appkit,safari-webkit,chromium,terminal,ide-electron"
+        ])
+        XCTAssertEqual(
+            explicit.surfaces,
+            [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron]
+        )
+
+        let devOnly = try BaselineBenchOptions.parse([
+            "--dry-run",
+            "--surfaces", "terminal,ide-electron"
+        ])
+        XCTAssertEqual(devOnly.surfaces, [.terminal, .ideElectron])
+
+        XCTAssertThrowsError(
+            try BaselineBenchOptions.parse(["--dry-run", "--surfaces", "unknown-surface"])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("terminal"))
+            XCTAssertTrue(message.contains("ide-electron"))
+        }
+    }
+
     func testOptionsParseAndMarkdownRender() throws {
         let options = try BaselineBenchOptions.parse([
             "--live",
             "--rounds", "6",
             "--warmup", "2",
-            "--surfaces", "appkit,safari-webkit",
+            "--surfaces", "appkit,safari-webkit,terminal,ide-electron",
             "--max-p95-ratio", "1.8",
             "--output", "/tmp/out.json"
         ])
         XCTAssertEqual(options.command, .live)
         XCTAssertEqual(options.rounds, 6)
         XCTAssertEqual(options.warmupRounds, 2)
-        XCTAssertEqual(options.surfaces, [.appkit, .safariWebKit])
+        XCTAssertEqual(options.surfaces, [.appkit, .safariWebKit, .terminal, .ideElectron])
         XCTAssertEqual(options.thresholds.maxP95LatencyRatio, 1.8, accuracy: 0.001)
         XCTAssertEqual(options.outputPath, "/tmp/out.json")
 
-        let surfaces = [makeSurface(id: .appkit)]
+        let surfaces = [
+            makeSurface(id: .appkit),
+            makeSurface(id: .safariWebKit),
+            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .terminal, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .ideElectron, macDelivered: 0, macAttempted: 10, macSamples: [])
+        ]
         let memory = MemoryMetrics(devTypeRssMB: 48.0, macOSBaselineDaemonRssMB: 18.0)
         let (scored, summary) = RegressionGate.summarize(surfaces: surfaces, memory: memory, thresholds: .default)
         let report = BaselineBenchmarkReport(
@@ -172,10 +240,13 @@ final class BaselineBenchCoreTests: XCTestCase {
         let jsonData = try report.encodedJSON()
         let decoded = try BaselineBenchmarkReport.decode(from: jsonData)
         XCTAssertEqual(decoded, report)
+        XCTAssertEqual(decoded.surfaces.map(\.id), [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron])
 
         let markdown = BenchmarkMarkdownRenderer.render(report)
         XCTAssertTrue(markdown.contains("DevType vs. macOS Built-in Text Replacement"))
         XCTAssertTrue(markdown.contains("Mac16,1"))
+        XCTAssertTrue(markdown.contains("Terminal (Terminal.app)"))
+        XCTAssertTrue(markdown.contains("IDE / Electron (Visual Studio Code)"))
         XCTAssertTrue(markdown.contains("PASS"))
     }
 
@@ -185,10 +256,11 @@ final class BaselineBenchCoreTests: XCTestCase {
             warmupRounds: 1,
             measuredRounds: 2
         )
-        // 3 surfaces * 5 scenarios * (1 warmup + 2 measured) = 45 trials
-        XCTAssertEqual(schedule.count, 45)
-        XCTAssertEqual(schedule.filter(\.isWarmup).count, 15)
-        XCTAssertEqual(schedule.filter { !$0.isWarmup }.count, 30)
+        // 5 surfaces * 5 scenarios * (1 warmup + 2 measured) = 75 trials
+        XCTAssertEqual(schedule.count, 75)
+        XCTAssertEqual(schedule.filter(\.isWarmup).count, 25)
+        XCTAssertEqual(schedule.filter { !$0.isWarmup }.count, 50)
+        XCTAssertEqual(Set(schedule.map(\.surface)), Set(BenchmarkSurfaceID.allCases))
         XCTAssertEqual(Set(schedule.map(\.scenario)), Set(LiveExpansionScenarioID.allCases))
     }
 
@@ -233,12 +305,16 @@ final class BaselineBenchCoreTests: XCTestCase {
         }
 
         let metrics = LiveExpansionMetricsBuilder.buildMetrics(from: results)
-        // 3 surfaces * (5 scenarios * 2 + 7 stage p90s) = 51 metrics
-        XCTAssertEqual(metrics.count, 51)
+        // 5 surfaces * (5 scenarios * 2 + 7 stage p90s) = 85 metrics
+        XCTAssertEqual(metrics.count, 85)
         XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p50"])
         XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p90"])
         XCTAssertNotNil(metrics["live.chromium.stage.ax_gate_p90"])
         XCTAssertNotNil(metrics["live.safari-webkit.stage.paste_hold_p90"])
+        XCTAssertNotNil(metrics["live.terminal.s1_plain_text.total_p50"])
+        XCTAssertNotNil(metrics["live.terminal.stage.paste_hold_p90"])
+        XCTAssertNotNil(metrics["live.ide-electron.s1_plain_text.total_p50"])
+        XCTAssertNotNil(metrics["live.ide-electron.stage.ax_gate_p90"])
 
         let metricLine = try XCTUnwrap(metrics["live.appkit.s1_plain_text.total_p50"])
             .formatBenchResultLine(id: "live.appkit.s1_plain_text.total_p50")
@@ -285,5 +361,129 @@ final class BaselineBenchCoreTests: XCTestCase {
             XCTAssertFalse(output.contains(secretClipboard))
         }
         XCTAssertTrue(markdown.contains("## Live Expansion Stage Latencies (p50 / p90 ms)"))
+    }
+
+    func testDictationABBAPlannerAlternatesSymmetrically() {
+        let schedule = ABBAPlanner.scheduleDictation(
+            clipIDs: ["clean-short-01"],
+            warmupRounds: 1,
+            measuredRounds: 2
+        )
+        XCTAssertEqual(schedule.count, 12)
+        let warmupArms = schedule.filter(\.isWarmup).map(\.arm)
+        XCTAssertEqual(warmupArms, [
+            .devTypeDictation,
+            .appleBuiltInDictation,
+            .appleBuiltInDictation,
+            .devTypeDictation
+        ])
+
+        let measured = schedule.filter { !$0.isWarmup }
+        let round1 = measured.filter { $0.round == 1 }.map(\.arm)
+        let round2 = measured.filter { $0.round == 2 }.map(\.arm)
+        XCTAssertEqual(round1, [
+            .appleBuiltInDictation,
+            .devTypeDictation,
+            .devTypeDictation,
+            .appleBuiltInDictation
+        ])
+        XCTAssertEqual(round2, [
+            .devTypeDictation,
+            .appleBuiltInDictation,
+            .appleBuiltInDictation,
+            .devTypeDictation
+        ])
+    }
+
+    func testDictationOptionsParseCommandsAndAudioDevice() throws {
+        let abba = try BaselineBenchOptions.parse([
+            "--dictation-abba",
+            "--audio-device",
+            "Loopback Audio",
+            "--rounds",
+            "3"
+        ])
+        XCTAssertEqual(abba.command, .dictationABBA)
+        XCTAssertEqual(abba.audioDeviceName, "Loopback Audio")
+        XCTAssertEqual(abba.rounds, 3)
+
+        let dry = try BaselineBenchOptions.parse(["--dictation-dry-run"])
+        XCTAssertEqual(dry.command, .dictationDryRun)
+
+        let verify = try BaselineBenchOptions.parse(["--verify-dictation-report", "/tmp/dictation.json"])
+        XCTAssertEqual(verify.command, .verifyDictationReport("/tmp/dictation.json"))
+    }
+
+    func testDictationRegressionGateEvaluatesDeliveryWrongAppAndWER() {
+        let goodClip = DictationClipComparison(
+            clipID: "clean-short-01",
+            category: .clean,
+            noiseBand: .quiet,
+            devType: DictationArmMetrics(
+                attempted: 10,
+                delivered: 10,
+                deliveryRate: 1.0,
+                wrongAppDeliveries: 0,
+                lostTextCount: 0,
+                stopToTextLatencyMs: BenchmarkStatistics.distribution(from: [220, 230, 240, 250]),
+                noiseFloorMs: 30.0,
+                wer: 0.04,
+                cer: 0.02
+            ),
+            appleBuiltIn: DictationArmMetrics(
+                attempted: 10,
+                delivered: 10,
+                deliveryRate: 1.0,
+                wrongAppDeliveries: 0,
+                lostTextCount: 0,
+                stopToTextLatencyMs: BenchmarkStatistics.distribution(from: [260, 270, 280, 290]),
+                noiseFloorMs: 30.0,
+                wer: 0.06,
+                cer: 0.03
+            ),
+            p95LatencyRatio: 0.86,
+            werDelta: -0.02,
+            passed: true
+        )
+
+        let (scored, summary) = RegressionGate.summarizeDictation(
+            clips: [goodClip],
+            thresholds: .default
+        )
+        XCTAssertTrue(summary.gatePassed)
+        XCTAssertTrue(summary.violations.isEmpty)
+        XCTAssertTrue(scored.allSatisfy(\.passed))
+
+        let report = DictationABBAReport(
+            generatedAt: "2026-12-31T20:00:00Z",
+            commitSha: String(repeating: "a", count: 40),
+            environment: EnvironmentMetadata(
+                macOSVersion: "macOS 27.0.1",
+                hardwareModel: "Mac16,1",
+                chip: "Apple M4 Pro",
+                keyboardLayout: "com.apple.keylayout.US",
+                runnerIsolation: "dedicated-self-hosted-gui-account"
+            ),
+            methodology: DictationMethodologyMetadata(
+                rounds: 5,
+                warmupRounds: 1,
+                corpusVersion: "1.0.0",
+                virtualAudioDevice: "BlackHole 2ch"
+            ),
+            thresholds: .default,
+            clips: scored,
+            summary: summary
+        )
+        let markdown = BenchmarkMarkdownRenderer.renderDictation(report)
+        XCTAssertTrue(markdown.contains("DevType vs. Apple Built-in Dictation ABBA Benchmarks"))
+        XCTAssertTrue(markdown.contains("`clean-short-01`"))
+
+        var badClip = goodClip
+        badClip.devType.wrongAppDeliveries = 1
+        badClip.werDelta = 0.12
+        let verdict = RegressionGate.evaluateDictation(clips: [badClip], thresholds: .default)
+        XCTAssertFalse(verdict.passed)
+        XCTAssertTrue(verdict.violations.contains { $0.code == "clip_wrong_app_delivery" })
+        XCTAssertTrue(verdict.violations.contains { $0.code == "clip_wer_regression" })
     }
 }

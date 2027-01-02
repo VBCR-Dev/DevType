@@ -512,6 +512,15 @@ public final class VoiceSpeechController: @unchecked Sendable {
         startPlayback(selection: selection).startupTask
     }
 
+    /// Returns `true` when `snippet` is eligible for Read Aloud and renders to non-empty spoken text
+    /// through this controller's `SnippetSpeechRenderer` pipeline.
+    public func hasSpeakableText(for snippet: SnippetModel) -> Bool {
+        guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else {
+            return false
+        }
+        return !coordinator.renderedSpeechText(for: snippet).isEmpty
+    }
+
     /// Synchronously issues a `SpeechPlaybackHandle` for a local non-secret snippet body.
     @discardableResult
     public func startPlayback(
@@ -1122,6 +1131,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, change, steadyState, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             handle.transition(to: .speaking)
             handle.updateProgress(progress)
             if let stateChange {
@@ -1174,6 +1184,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
@@ -1216,6 +1227,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, !wasPaused, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             handle.transition(to: .paused)
             handle.updateProgress(progress)
             if didPause {
@@ -1262,6 +1274,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return (current, suppress)
             }
             guard let handle else { return }
+            handle.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
@@ -1339,7 +1352,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         failedHandle.transition(to: .failed(failure))
         notifyStateObservers(.idle)
         let message = localization.s(failure.localizationKey)
-        let action = VoiceDictationController.setupAction(for: failure.failureCode)
+        let action = Self.setupAction(for: failure)
         Task { @MainActor [weak self] in
             guard let self, !self.isSpeaking else { return }
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -1347,6 +1360,27 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 self.hudProvider()?.updateState(.error(message: message, action: action))
             }
         }
+    }
+
+    /// Where a speech synthesis failure can be fixed, or `nil` when no setting would help.
+    static func setupDestination(for failure: SpeechSynthesisFailure) -> VoiceSetupDestination? {
+        switch failure {
+        case .disabled, .noPermittedVoice, .voiceNotPermitted:
+            return .voicePreferencesSection(.speechOutput)
+        case .localTTSUnavailable:
+            return .voicePreferencesSection(.localTTS)
+        case .outputDeviceUnavailable:
+            return .soundSettings
+        case .accessibilityUntrusted:
+            return .systemSettings(.accessibility)
+        case .emptyText, .exceedsByteLimit, .secretRefused, .secureInputActive,
+             .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
+            return nil
+        }
+    }
+
+    static func setupAction(for failure: SpeechSynthesisFailure) -> VoiceHUDActionKind? {
+        setupDestination(for: failure).map { VoiceHUDActionKind.setup($0) }
     }
 
     private func handleCancellation(for handle: SpeechPlaybackHandle) {
@@ -1399,7 +1433,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             notifyStateObservers(.idle)
         }
         let message = localization.s(failure.localizationKey)
-        let action = VoiceDictationController.setupAction(for: failure.failureCode)
+        let action = Self.setupAction(for: failure)
         await MainActor.run {
             if wasActiveOwner && !self.isSpeaking {
                 DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)

@@ -41,6 +41,9 @@ public final class SnippetMatchSnapshot {
     /// Precompiled `LinearRegex` window-title and exec-path scope rules keyed by snippet ID.
     /// Compiled once per snapshot so the `CGEventTap` keystroke path never compiles regexes.
     public let compiledScopeRules: [UUID: CompiledScopeRules]
+    /// Immutable real-time auto-correction evaluator built once per snapshot so the keystroke
+    /// callback performs zero allocations or rebuilds.
+    public let autoCorrectionEvaluator: AutoCorrectionEvaluator
 
     /// `frontmostBundleID` is read when a nested reference resolves, not when this snapshot is
     /// built. App scope must not be baked in: one snapshot serves every frontmost app. The
@@ -48,7 +51,8 @@ public final class SnippetMatchSnapshot {
     public init(
         snippets: [SnippetModel],
         revision: UInt64 = 0,
-        frontmostBundleID: @escaping () -> String? = { nil }
+        frontmostBundleID: @escaping () -> String? = { nil },
+        autoCorrectionRules: AutoCorrectionRuleSet = .disabled
     ) {
         self.snippets = snippets
         let compiledScopes = CompiledScopeRules.buildTable(for: snippets)
@@ -63,11 +67,15 @@ public final class SnippetMatchSnapshot {
             parameterizedMatcher: parameterized,
             compiledScopeRules: compiledScopes
         )
-        self.prefixIndex = TriggerPrefixIndex(snippets: snippets)
+        self.prefixIndex = TriggerPrefixIndex(
+            snippets: snippets,
+            compiledScopeRules: compiledScopes
+        )
         self.nestedResolver = NestedSnippetResolver(
             snippets: snippets,
             frontmostBundleID: frontmostBundleID
         )
+        self.autoCorrectionEvaluator = AutoCorrectionEvaluator(rules: autoCorrectionRules)
         self.revision = revision
 
         var browsers: Set<BrowserURLBridge.SupportedBrowser> = []
@@ -78,6 +86,22 @@ public final class SnippetMatchSnapshot {
             }
         }
         self.urlScopedBrowsers = browsers
+    }
+
+    /// Returns up to `limit` enabled, in-scope literal trigger candidates matching `prefix`
+    /// using this snapshot's prebuilt `TriggerPrefixIndex` and `compiledScopeRules`.
+    public func prefixCandidates(
+        for prefix: String,
+        context: ScopeMatchContext = ScopeMatchContext(),
+        limit: Int = 7,
+        includeExact: Bool = true
+    ) -> [TriggerPrefixCandidate] {
+        prefixIndex.prefixCandidates(
+            for: prefix,
+            context: context,
+            limit: limit,
+            includeExact: includeExact
+        )
     }
 
     public static let empty = SnippetMatchSnapshot(snippets: [])

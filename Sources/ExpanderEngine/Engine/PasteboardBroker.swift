@@ -236,12 +236,10 @@ public final class PasteboardBroker {
     }
 
     /// One outer clipboard save/restore session spanning multiple sequential text segments.
-    /// Captures the user's clipboard once before the first segment, tracks the latest residency
-    /// deadline across all published segments, and restores the user's clipboard once when
-    /// `endClipboardSession` runs after the final segment (or on cancellation).
+    /// Tracks the latest residency deadline across all published segments and restores the user's
+    /// clipboard once when `endClipboardSession` runs after the final segment (or on cancellation).
     final class ClipboardSession {
         private let lock = NSLock()
-        fileprivate let userSnapshot: PasteboardSnapshot?
         fileprivate var lastTicket: ClipboardTicket?
         fileprivate var lastResidency: PayloadResidency?
         fileprivate var lastResult: PasteDeliveryResult = .notPosted
@@ -249,9 +247,7 @@ public final class PasteboardBroker {
         fileprivate var pendingUnverifiedDeadline: TimeInterval?
         fileprivate var isEnded = false
 
-        fileprivate init(userSnapshot: PasteboardSnapshot?) {
-            self.userSnapshot = userSnapshot
-        }
+        fileprivate init() {}
 
         /// The latest unverified residency deadline recorded across all segments in this session.
         var currentLatestResidencyDeadline: TimeInterval? {
@@ -364,6 +360,9 @@ public final class PasteboardBroker {
         var snapshot: (NSPasteboard) -> PasteboardSnapshot? = { PasteboardBroker.snapshotPasteboard($0) }
         var prepareForNewContents: (NSPasteboard, NSPasteboard.ContentsOptions) -> Int = {
             $0.prepareForNewContents(with: $1)
+        }
+        var writeObjects: (NSPasteboard, [NSPasteboardWriting]) -> Bool = {
+            $0.writeObjects($1)
         }
         var appRespondsToAX: (pid_t) -> Bool = { AXContextChecker.appRespondsToAX(pid: $0) }
 
@@ -1285,12 +1284,11 @@ public final class PasteboardBroker {
 
     // MARK: - Multi-segment clipboard session
 
-    /// Starts an outer clipboard save/restore session for a multi-segment expansion, snapshotting
-    /// the user's clipboard once before any segment publishes.
+    /// Starts an outer clipboard save/restore session for a multi-segment expansion, pacing
+    /// sequential segments and deferring restoration until `endClipboardSession` while each segment
+    /// acquires or inherits the live clipboard ownership state on publication.
     func beginClipboardSession() -> ClipboardSession {
-        let pasteboard = environment.pasteboard()
-        let snapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
-        return ClipboardSession(userSnapshot: snapshot)
+        ClipboardSession()
     }
 
     /// Ends an outer clipboard session, restoring the user's original clipboard once after the
@@ -1350,6 +1348,8 @@ public final class PasteboardBroker {
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focusedRole: String? = nil,
         leaveClipboardOnFailure: Bool = false,
         holdTimeoutOverride: TimeInterval? = nil,
@@ -1369,6 +1369,8 @@ public final class PasteboardBroker {
             baseline: baseline,
             focus: focus,
             bundleID: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL,
             focusedRole: focusedRole,
             leaveClipboardOnFailure: leaveClipboardOnFailure,
             holdTimeoutOverride: holdTimeoutOverride,
@@ -1390,6 +1392,8 @@ public final class PasteboardBroker {
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focusedRole: String? = nil,
         leaveClipboardOnFailure: Bool = false,
         holdTimeoutOverride: TimeInterval? = nil,
@@ -1446,7 +1450,8 @@ public final class PasteboardBroker {
         if deferForPublicationGate(publicationGate, clipboardSession: clipboardSession, {
             self.pasteViaClipboardDetailed(
                 text: text, expectedText: expectedText, baseline: baseline, focus: focus,
-                bundleID: bundleID, focusedRole: focusedRole,
+                bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL,
+                focusedRole: focusedRole,
                 leaveClipboardOnFailure: leaveClipboardOnFailure,
                 holdTimeoutOverride: holdTimeoutOverride,
                 completeBeforeRestore: completeBeforeRestore,
@@ -1476,9 +1481,7 @@ public final class PasteboardBroker {
         trace?.beginClipboardSnapshot()
         let publishedTicket = publishPayload(
             on: pasteboard,
-            representations: representations,
-            sessionSnapshot: clipboardSession?.userSnapshot,
-            useSessionSnapshot: clipboardSession != nil
+            representations: representations
         )
         trace?.endClipboardSnapshot()
         guard var mutableTicket = publishedTicket else {
@@ -1524,7 +1527,11 @@ public final class PasteboardBroker {
         let hostRespondedAtPaste = baseline != nil
             || (targetPID.map { environment.appRespondsToAX($0) } ?? false)
 
-        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
+        let pasteShortcut = policyStore.resolvedPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
             self.hid.postPasteChordAsync(shortcut: pasteShortcut, shouldContinue: {
                 self.pasteContinuation(ticket: ticket, target: target, checkRange: verifySelection,
@@ -1725,6 +1732,8 @@ public final class PasteboardBroker {
         imagePath: String? = nil,
         imagesDirectory: URL? = nil,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focus: FocusedElementSource,
         publicationGate: PublicationGate = .wait,
         trace: ExpansionTraceRecorder? = nil,
@@ -1763,7 +1772,7 @@ public final class PasteboardBroker {
         if deferForPublicationGate(publicationGate, {
             self.pasteImageViaClipboard(
                 image: image, imagePath: imagePath, imagesDirectory: imagesDirectory,
-                bundleID: bundleID, focus: focus,
+                bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL, focus: focus,
                 publicationGate: publicationGate, trace: trace,
                 shouldContinue: shouldContinue, completion: completion
             )
@@ -1804,7 +1813,11 @@ public final class PasteboardBroker {
         let unverifiedHold = max(restoreDelayValue, InjectTiming.unverifiedPayloadResidencyFloor)
         let targetPID = target.pid
 
-        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
+        let pasteShortcut = policyStore.resolvedPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
             // The target's own element: the pre-⌘V check below re-verifies it is still focused.
             let baseline = self.verifier.captureFocusedTextObservation(focus: .resolved(target.element))
@@ -1988,15 +2001,11 @@ public final class PasteboardBroker {
     /// paste rather than spinning.
     func publishPayload(
         on pasteboard: NSPasteboard,
-        representations: [(NSPasteboard.PasteboardType, Data)],
-        sessionSnapshot: PasteboardSnapshot? = nil,
-        useSessionSnapshot: Bool = false
+        representations: [(NSPasteboard.PasteboardType, Data)]
     ) -> ClipboardTicket? {
         for attempt in 1...Self.maxPublicationAttempts {
             let boardBefore = pasteboard.changeCount
-            let oldItems = useSessionSnapshot
-                ? sessionSnapshot
-                : acquireUserClipboardSnapshot(pasteboard: pasteboard)
+            let oldItems = acquireUserClipboardSnapshot(pasteboard: pasteboard)
             let generation = beginRestoreGeneration()
             let publication = Self.publishClipboard(
                 policy: .transientExpansion,
@@ -2007,7 +2016,7 @@ public final class PasteboardBroker {
                         representations: representations,
                         policy: .transientExpansion
                     ) else { return false }
-                    return pasteboard.writeObjects([item])
+                    return self.environment.writeObjects(pasteboard, [item])
                 }],
                 expectedChangeCount: boardBefore
             )
@@ -2025,11 +2034,36 @@ public final class PasteboardBroker {
         return nil
     }
 
+    /// Ends a copy capture that saw a new clipboard value: puts the user's clipboard back, unless
+    /// another owner has written the board since.
+    private func finishCopyCapture(_ ticket: ClipboardTicket, on pasteboard: NSPasteboard) {
+        guard Self.shouldRestoreAfterCopyCapture(
+            changeCountNow: pasteboard.changeCount,
+            changeCountAfterCopy: ticket.targetChangeCount
+        ) else {
+            clearPendingTicket(generation: ticket.generation)
+            DevTypeLog.inject.notice(
+                "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
+            )
+            return
+        }
+        restore(ticket, attempt: 0)
+    }
+
     func registerPendingTicket(_ ticket: ClipboardTicket) {
         restoreLock.lock()
         pendingTicket = ticket
         pendingLeaseDeadline = nil
         restoreLock.unlock()
+    }
+
+    private func registerPendingTicketIfCurrent(_ ticket: ClipboardTicket) -> Bool {
+        restoreLock.lock()
+        defer { restoreLock.unlock() }
+        guard restoreGeneration == ticket.generation else { return false }
+        pendingTicket = ticket
+        pendingLeaseDeadline = nil
+        return true
     }
 
     /// ⌘V for `ticket`'s payload has gone out, so a host may read it until its residency is over.
@@ -2499,6 +2533,7 @@ public final class PasteboardBroker {
               let (snapshot, baseline) = copyCaptureBaseline(on: pasteboard) else {
             return .clipboardChanged
         }
+        let generation = beginRestoreGeneration()
 
         // Snapshotting can traverse several clipboard representations. Re-check both volatile
         // gates after that work and immediately before input posting, not merely on reader entry.
@@ -2527,35 +2562,10 @@ public final class PasteboardBroker {
             return .postFailed
         }
 
-        var observedPostCopyCount: Int?
+        var observedTicket: ClipboardTicket?
         defer {
-            let currentCount = pasteboard.changeCount
-            if currentCount != baseline {
-                let expectedCount = observedPostCopyCount ?? currentCount
-                if Self.shouldRestoreAfterCopyCapture(
-                    changeCountNow: currentCount,
-                    changeCountAfterCopy: expectedCount
-                ) {
-                    if let snapshot, !snapshot.isEmpty {
-                        writeCopyCaptureRestore(
-                            snapshot,
-                            to: pasteboard,
-                            ownedChangeCount: expectedCount,
-                            attempt: 0
-                        )
-                    } else {
-                        // An empty snapshot restores to an empty board: leaving the captured selection up
-                        // would hand it to every clipboard manager watching the board.
-                        _ = environment.prepareForNewContents(
-                            pasteboard,
-                            PasteboardWritePolicy.clipboardRestore.contentsOptions
-                        )
-                    }
-                } else {
-                    DevTypeLog.inject.notice(
-                        "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
-                    )
-                }
+            if let ticket = observedTicket {
+                finishCopyCapture(ticket, on: pasteboard)
             }
         }
 
@@ -2566,13 +2576,21 @@ public final class PasteboardBroker {
             usleep(pollMicroseconds)
         }
         if let failure = boundaryFailure() { return failure }
+        guard currentRestoreGeneration() == generation else { return .clipboardChanged }
         guard pasteboard.changeCount != baseline else {
             // Nothing was written, so nothing needs restoring — the board was never touched.
             return .boardUnchanged
         }
 
         let afterCopy = pasteboard.changeCount
-        observedPostCopyCount = afterCopy
+        let ticket = ClipboardTicket(
+            pasteboard: pasteboard,
+            oldItems: snapshot,
+            generation: generation,
+            targetChangeCount: afterCopy
+        )
+        guard registerPendingTicketIfCurrent(ticket) else { return .clipboardChanged }
+        observedTicket = ticket
 
         // One extra poll interval: apps that declare types first and provide data second bump
         // `changeCount` before the string is actually there.
@@ -2805,59 +2823,6 @@ public final class PasteboardBroker {
         }
     }
 
-    /// Retries only while the original clear count is still owned. A failed write
-    /// never adopts a newer count, even when the new clipboard has privacy markers.
-    private func writeCopyCaptureRestore(
-        _ snapshot: PasteboardSnapshot,
-        to pasteboard: NSPasteboard,
-        ownedChangeCount: Int,
-        attempt: Int
-    ) {
-        var recoveryOwnedCount = ownedChangeCount
-        let outcome = Self.restoreUserClipboardSnapshot(
-            snapshot,
-            ownedChangeCount: ownedChangeCount,
-            prepareForNewContents: { options in
-                recoveryOwnedCount = environment.prepareForNewContents(pasteboard, options)
-                return recoveryOwnedCount
-            },
-            currentChangeCount: { pasteboard.changeCount },
-            writeObjects: { pasteboard.writeObjects($0) },
-            onRestored: { restoredChangeCount in
-                self.recordRestoredClipboard(
-                    snapshot: snapshot,
-                    changeCount: restoredChangeCount,
-                    on: pasteboard
-                )
-            }
-        )
-        switch outcome {
-        case .restored: return
-        case .ownershipLost:
-            DevTypeLog.inject.notice("[Inject] copy-capture restoration superseded by another writer")
-            return
-        case .failed: break
-        }
-        guard attempt + 1 < InjectTiming.maxPasteboardRestoreAttempts else {
-            DevTypeLog.inject.error(
-                "[Inject] copy-capture clipboard restore failed after \(InjectTiming.maxPasteboardRestoreAttempts, privacy: .public) attempts — the user's clipboard was not restored"
-            )
-            return
-        }
-        DevTypeLog.inject.notice(
-            "[Inject] copy-capture clipboard restore write failed — retry \(attempt + 1, privacy: .public)"
-        )
-        let retryOwnedCount = recoveryOwnedCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteboardRestoreRetryDelay) { [weak self] in
-            self?.writeCopyCaptureRestore(
-                snapshot,
-                to: pasteboard,
-                ownedChangeCount: retryOwnedCount,
-                attempt: attempt + 1
-            )
-        }
-    }
-
     func restore(_ ticket: ClipboardTicket, attempt: Int = 0) {
         guard currentRestoreGeneration() == ticket.generation else { return }
         let pasteboard = ticket.pasteboard
@@ -2899,7 +2864,7 @@ public final class PasteboardBroker {
             policy: .clipboardRestore,
             prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
             currentChangeCount: { pasteboard.changeCount },
-            writes: [{ pasteboard.writeObjects(restoredItems) }],
+            writes: [{ self.environment.writeObjects(pasteboard, restoredItems) }],
             expectedChangeCount: ticket.targetChangeCount
         )
         switch outcome {
@@ -2907,8 +2872,17 @@ public final class PasteboardBroker {
             if attempt + 1 < InjectTiming.maxPasteboardRestoreAttempts {
                 var retryTicket = ticket
                 retryTicket.targetChangeCount = owned
-                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteboardRestoreRetryDelay) {
-                    self.restore(retryTicket, attempt: attempt + 1)
+                restoreLock.lock()
+                let stillCurrent = restoreGeneration == retryTicket.generation
+                if stillCurrent {
+                    pendingTicket = retryTicket
+                    pendingLeaseDeadline = nil
+                }
+                restoreLock.unlock()
+                if stillCurrent {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteboardRestoreRetryDelay) {
+                        self.restore(retryTicket, attempt: attempt + 1)
+                    }
                 }
                 return
             }

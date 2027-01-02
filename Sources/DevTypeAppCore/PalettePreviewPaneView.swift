@@ -28,8 +28,10 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
     private let headerStack = NSStackView()
     private let metaRow = NSStackView()
     private let bodyDivider = DevTypeTheme.makeHairline()
+    private let speechController: VoiceSpeechController
     let speechControlBar: InlineSpeechControlBar
     let speechSession: InlineSpeechSessionController
+    var onKeyLoopNeedsUpdate: (() -> Void)?
     private var bodyTopToDividerConstraint: NSLayoutConstraint?
     private var bodyTopToSpeechBarConstraint: NSLayoutConstraint?
     private var currentSnippet: SnippetModel?
@@ -64,6 +66,7 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
     }
 
     init(frame frameRect: NSRect, speechController: VoiceSpeechController) {
+        self.speechController = speechController
         self.speechControlBar = InlineSpeechControlBar(
             compact: true,
             loc: .shared,
@@ -82,6 +85,10 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         }
         speechSession.onVisibilityChanged = { [weak self] barVisible in
             self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
+            self?.onKeyLoopNeedsUpdate?()
+        }
+        speechSession.onPresentationChanged = { [weak self] in
+            self?.onKeyLoopNeedsUpdate?()
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         ThemeEngine.shared.register(self)
@@ -447,8 +454,7 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
                 bodyTextView.string = rendered
                 bodyTextView.scrollToBeginningOfDocument(nil)
             }
-            let canSpeak = !snippet.isAITransformSnippet
-                && !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let canSpeak = speechController.hasSpeakableText(for: snippet)
             currentSnippet = canSpeak ? snippet : nil
             updateSpeechBarVisibility(isVisible: canSpeak, isPlayable: canSpeak)
         }

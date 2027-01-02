@@ -486,14 +486,18 @@ enum SnippetImportFlow {
         operationGate.finish()
     }
 
-    /// Commits approved global `AppMuteStore` mutes from a remediated import plan.
-    /// Called only from `commitPlan`, strictly after `SnippetStore.commitImport` succeeds.
+    /// Commits approved global `AppMuteStore` mutes and `AppRuleStore` context rules from a
+    /// remediated import plan. Called only from `commitPlan`, strictly after `SnippetStore.commitImport` succeeds.
     static func applyApprovedGlobalMutes(
         from plan: SnippetImporter.ImportPlan,
-        to muteStore: AppMuteStore = .shared
+        to muteStore: AppMuteStore = .shared,
+        ruleStore: AppRuleStore = .shared
     ) {
         for bundleID in plan.approvedGlobalMuteBundleIDs {
             muteStore.mute(bundleID)
+        }
+        for contextRule in plan.approvedGlobalContextRules {
+            ruleStore.upsertContextRule(contextRule)
         }
     }
 
@@ -741,6 +745,8 @@ enum SnippetImportFlow {
                 return loc.s("alert.import.failed.schema")
             case .malformedSource, .unsafeArchiveEntry:
                 return loc.s("alert.import.failed.malformed")
+            case .unsupportedATextSQLiteStore:
+                return loc.s("alert.import.failed.aTextSQLiteUnsupported")
             case .attachmentCommitFailed:
                 return loc.s("alert.import.saveFailed.generic")
             case .libraryCommitFailed:

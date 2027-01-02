@@ -405,18 +405,68 @@ public enum SnippetImporter {
 
         public var groupCount: Int { groups.count }
 
-        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit.
+        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit
+        /// (whole-app rules without a window-title filter).
         public var approvedGlobalMuteBundleIDs: [String] {
             var seen: Set<String> = []
             var ordered: [String] = []
             for proposal in appRuleProposals
-            where proposal.disablesExpansion && proposal.applyGlobalMute && proposal.status == .resolved {
+            where proposal.disablesExpansion
+                && proposal.applyGlobalMute
+                && proposal.status == .resolved
+                && (proposal.filterTitleRegex?.isEmpty ?? true) {
                 for bundleID in proposal.resolvedBundleIDs {
                     let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { continue }
                     let key = trimmed.lowercased()
                     if seen.insert(key).inserted {
                         ordered.append(trimmed)
+                    }
+                }
+            }
+            return ordered
+        }
+
+        /// Deduplicated global `AppContextRule` entries approved for `AppRuleStore` on commit
+        /// (e.g. Espanso `enable: false` rules with `filter_title`).
+        public var approvedGlobalContextRules: [AppContextRule] {
+            var seen: Set<String> = []
+            var ordered: [AppContextRule] = []
+            for proposal in appRuleProposals
+            where proposal.disablesExpansion
+                && proposal.applyGlobalMute
+                && proposal.status == .resolved {
+                guard let rawTitleRegex = proposal.filterTitleRegex?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawTitleRegex.isEmpty else {
+                    continue
+                }
+                let titlePattern = rawTitleRegex.lowercased().hasPrefix(ScopePatternMatcher.regexPrefix)
+                    ? rawTitleRegex
+                    : "\(ScopePatternMatcher.regexPrefix)\(rawTitleRegex)"
+                let bundles = proposal.resolvedBundleIDs
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if bundles.isEmpty {
+                    let key = "|\(titlePattern.lowercased())"
+                    if seen.insert(key).inserted {
+                        ordered.append(AppContextRule(
+                            bundleID: nil,
+                            urlPattern: nil,
+                            windowTitlePattern: titlePattern,
+                            rule: AppRule(enabled: false)
+                        ))
+                    }
+                } else {
+                    for bundleID in bundles {
+                        let key = "\(bundleID.lowercased())|\(titlePattern.lowercased())"
+                        if seen.insert(key).inserted {
+                            ordered.append(AppContextRule(
+                                bundleID: bundleID,
+                                urlPattern: nil,
+                                windowTitlePattern: titlePattern,
+                                rule: AppRule(enabled: false)
+                            ))
+                        }
                     }
                 }
             }
@@ -541,6 +591,7 @@ public enum SnippetImporter {
         }
         public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
         public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
+        public var approvedGlobalContextRules: [AppContextRule] { result.approvedGlobalContextRules }
 
         /// Returns the merge field capabilities for the imported group at `index`.
         public func mergeCapabilities(forGroupAt index: Int) -> MergeFieldCapabilities {
@@ -768,8 +819,7 @@ public enum SnippetImporter {
 
                 let canMuteGlobally = proposal.disablesExpansion
                     && effectiveStatus == .resolved
-                    && !effectiveBundles.isEmpty
-                    && proposal.filterTitleRegex == nil
+                    && (!effectiveBundles.isEmpty || !(proposal.filterTitleRegex?.isEmpty ?? true))
                 let effectiveGlobalMute: Bool
                 if remediation.isSkipped || !canMuteGlobally {
                     effectiveGlobalMute = false
@@ -983,6 +1033,7 @@ public enum SnippetImporter {
         case resourceLimitExceeded(ResourceLimit)
         case unsupportedSchemaVersion(Int)
         case malformedSource(String)
+        case unsupportedATextSQLiteStore
         case unsafeArchiveEntry
         case attachmentCommitFailed
         case libraryCommitFailed
@@ -991,7 +1042,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, an aText data folder or .atext file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, an aText data folder or .atext file, a DevType or Raycast .json file, a .csv, .tsv, or tab-delimited .txt file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1004,6 +1055,8 @@ public enum SnippetImporter {
                 return "Import stopped because schema version \(version) is newer than this version of DevType supports."
             case .malformedSource(let p):
                 return "The selected snippet file could not be parsed: \(p)"
+            case .unsupportedATextSQLiteStore:
+                return "The aText SQLite database uses an encrypted or unrecognized format. Export a .atext file from aText and import it instead."
             case .unsafeArchiveEntry:
                 return "Import stopped because the archive contains an unsafe entry path."
             case .attachmentCommitFailed:
@@ -1308,6 +1361,8 @@ public enum SnippetImporter {
                 return .aText
             case "csv", "tsv":
                 return .csv
+            case "txt":
+                return try sniffTabularTextKind(at: url, budget: budget)
             case "devtypelib":
                 return .devTypeArchive
             case "alfredsnippets":
@@ -1316,6 +1371,11 @@ public enum SnippetImporter {
                 return try sniffJSONKind(at: url, budget: budget)
             case "plist":
                 return try sniffPlistKind(at: url, budget: budget)
+            case "db", "sqlite", "sqlite3", "":
+                if try ATextImporter.isATextSQLiteFile(at: url, budget: budget) {
+                    return .aText
+                }
+                return nil
             default:
                 return nil
             }
@@ -1359,6 +1419,7 @@ public enum SnippetImporter {
         var foundAText = false
         var foundEspanso = false
         var directJSONFiles: [URL] = []
+        var directSQLiteFiles: [URL] = []
         var subdirectories: [URL] = []
         for case let child as URL in enumerator {
             try budget.registerFile(child)
@@ -1382,6 +1443,9 @@ public enum SnippetImporter {
             if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
             if values?.isRegularFile == true && childExtension == "json" {
                 directJSONFiles.append(child)
+            } else if values?.isRegularFile == true,
+                      ATextImporter.isSQLiteCandidateFile(at: child) {
+                directSQLiteFiles.append(child)
             } else if values?.isDirectory == true {
                 subdirectories.append(child)
             }
@@ -1390,6 +1454,13 @@ public enum SnippetImporter {
         if foundTypinator { return .typinator }
         if foundAText { return .aText }
         if foundEspanso { return .espanso }
+
+        directSQLiteFiles.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        if try directSQLiteFiles.contains(where: { try ATextImporter.isATextSQLiteFile(at: $0, budget: budget) }) {
+            return .aText
+        }
 
         directJSONFiles.sort {
             $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
@@ -1408,6 +1479,7 @@ public enum SnippetImporter {
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
             ) else { continue }
             var subJSONFiles: [URL] = []
+            var subSQLiteFiles: [URL] = []
             for case let child as URL in subEnumerator {
                 try budget.registerFile(child)
                 let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -1415,7 +1487,16 @@ public enum SnippetImporter {
                 if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
                 if values?.isRegularFile == true && child.pathExtension.lowercased() == "json" {
                     subJSONFiles.append(child)
+                } else if values?.isRegularFile == true,
+                          ATextImporter.isSQLiteCandidateFile(at: child) {
+                    subSQLiteFiles.append(child)
                 }
+            }
+            subSQLiteFiles.sort {
+                $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+            }
+            if try subSQLiteFiles.contains(where: { try ATextImporter.isATextSQLiteFile(at: $0, budget: budget) }) {
+                return .aText
             }
             subJSONFiles.sort {
                 $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
@@ -1423,6 +1504,10 @@ public enum SnippetImporter {
             if try subJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
                 return .alfred
             }
+        }
+
+        if ATextImporter.isKnownDataFolderLayout(url) {
+            return .aText
         }
 
         return nil
@@ -1501,6 +1586,24 @@ public enum SnippetImporter {
         return MacOSTextReplacementImporter.canImport(propertyList: parsed)
             ? .macOSTextReplacement
             : nil
+    }
+
+    /// Bounded content sniffing for `.txt` files to recognize valid tabular exports
+    /// (such as Typinator's tab-delimited text) while rejecting plain prose files.
+    private static func sniffTabularTextKind(at url: URL, budget: ResourceBudget) throws -> SourceKind? {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            throw ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        try budget.consumeBytes(data.count, from: url)
+
+        guard var text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        if text.hasPrefix("\u{FEFF}") {
+            text.removeFirst()
+        }
+
+        return CSVImporter.canImportTabularText(text) ? .csv : nil
     }
 
     // MARK: - Import
@@ -1844,7 +1947,7 @@ public enum SnippetImporter {
             switch importError {
             case .unsafeArchiveEntry:
                 reason = .unsafeImportPath
-            case .unrecognizedSource, .noImportableSnippets:
+            case .unrecognizedSource, .noImportableSnippets, .unsupportedATextSQLiteStore:
                 reason = .unsupportedMatch
             default:
                 reason = .malformedImportFile

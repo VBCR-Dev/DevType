@@ -270,6 +270,257 @@ final class LocalNeuralTTSProviderTests: XCTestCase {
         XCTAssertEqual(entries[2].request.timeoutInterval, 12.0, accuracy: 0.01)
         XCTAssertEqual(entries[2].limit, LocalEndpointSecurity.maximumSynthesisResponseBytes)
     }
+
+    func testSynthesizeEnforcesSubSecondWallClockDeadlineAgainstHangingTransport() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8880/v1/audio/speech"))
+        let recorded = TTSRecordedRequests()
+        let transportCancelled = TTSLockedInt()
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            synthesisTimeout: 30.0,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { request, limit in
+                recorded.append((request, limit))
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                } catch is CancellationError {
+                    transportCancelled.increment()
+                    throw CancellationError()
+                }
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                return (Data(), response)
+            }
+        )
+
+        let started = ContinuousClock().now
+        do {
+            _ = try await provider.synthesize(SynthesisRequest(
+                text: "Timeout test",
+                deadline: Date().addingTimeInterval(0.08)
+            ))
+            XCTFail("Expected hanging synthesis transport to fail with .requestTimeout")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .requestTimeout)
+        } catch {
+            XCTFail("Expected VoiceFailure(.requestTimeout), got \(error)")
+        }
+
+        let elapsed = ContinuousClock().now - started
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(900),
+            "Sub-second deadline must not be rounded up to 1.0s"
+        )
+        XCTAssertEqual(transportCancelled.value, 1, "Deadline expiry must cancel the transport task")
+        let entry = try XCTUnwrap(recorded.all.first)
+        XCTAssertLessThan(
+            entry.request.timeoutInterval,
+            1.0,
+            "Sub-second remaining budget must be preserved on URLRequest.timeoutInterval"
+        )
+    }
+
+    func testSynthesizeRejectsExpiredDeadlineBeforeCallingTransport() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8880/v1/audio/speech"))
+        let calls = TTSLockedInt()
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { _, _ in
+                calls.increment()
+                throw URLError(.badServerResponse)
+            }
+        )
+
+        do {
+            _ = try await provider.synthesize(SynthesisRequest(
+                text: "Expired request",
+                deadline: Date().addingTimeInterval(-1.0)
+            ))
+            XCTFail("Expected expired deadline to throw VoiceFailure(.requestTimeout)")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .requestTimeout)
+        } catch {
+            XCTFail("Expected VoiceFailure(.requestTimeout), got \(error)")
+        }
+        XCTAssertEqual(calls.value, 0)
+    }
+
+    func testSynthesizePreservesExplicitCancellationWithActiveDeadline() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8880/v1/audio/speech"))
+        let started = expectation(description: "Synthesis transport started")
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            synthesisTimeout: 30.0,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { _, _ in
+                started.fulfill()
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                throw URLError(.badServerResponse)
+            }
+        )
+
+        let sessionID = VoiceSessionID()
+        let task = Task<SynthesizedAudio, Error> {
+            try await provider.synthesize(SynthesisRequest(
+                sessionID: sessionID,
+                text: "Cancel explicitly",
+                deadline: Date().addingTimeInterval(30.0)
+            ))
+        }
+
+        await fulfillment(of: [started], timeout: 10)
+        await provider.cancel(sessionID: sessionID)
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancelled synthesis to throw CancellationError")
+        } catch is CancellationError {
+            // Expected: explicit cancellation must not be rewritten as .requestTimeout.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func testProbeAndAvailableVoicesEnforceWallClockDeadlines() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8880/v1/audio/speech"))
+        let cancellations = TTSLockedInt()
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            readinessTimeout: 0.5,
+            catalogTimeout: 0.5,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { request, _ in
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                } catch is CancellationError {
+                    cancellations.increment()
+                    throw CancellationError()
+                }
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                return (Data("{}".utf8), response)
+            }
+        )
+
+        let readiness = await provider.probe()
+        XCTAssertEqual(
+            readiness,
+            .temporarilyUnavailable(retryAfterSeconds: 5.0, reason: .requestTimeout)
+        )
+
+        let voices = await provider.availableVoices()
+        XCTAssertTrue(voices.isEmpty)
+        XCTAssertEqual(cancellations.value, 2)
+    }
+
+    func testDirectExecutionSucceedsAgainstSpeechOnlyServerReturning404ForModels() async throws {
+        let endpoint = URL(string: "http://127.0.0.1:8880/v1/audio/speech")!
+        let getCalls = TTSLockedInt()
+        let postCalls = TTSLockedInt()
+        let validWAV = WavTestData.createWavData(
+            fromPCM: Data(repeating: 0, count: 480),
+            sampleRate: 24_000,
+            channels: 1,
+            bitsPerSample: 16
+        )
+
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { request, _ in
+                let url = request.url ?? endpoint
+                if request.httpMethod == "GET" {
+                    getCalls.increment()
+                    let notFound = HTTPURLResponse(
+                        url: url,
+                        statusCode: 404,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (Data(), notFound)
+                }
+                postCalls.increment()
+                let ok = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "audio/wav"]
+                )!
+                return (validWAV, ok)
+            }
+        )
+
+        let registry = SynthesisProviderRegistry(providers: [provider])
+
+        // 1. LocalNeuralTTSSynthesisBackend.speak succeeds with zero GET /v1/models requests
+        let backend = LocalNeuralTTSSynthesisBackend(
+            registry: registry,
+            player: TTSNoOpPlaybackEngine(),
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let backendFinished = expectation(description: "Backend finished against speech-only server")
+        backend.setEventHandler { _, _, event in
+            if event == .didFinish {
+                backendFinished.fulfill()
+            }
+        }
+        XCTAssertTrue(backend.speak(
+            text: "Speech only server test.",
+            voiceIdentifier: "",
+            rate: 0.5,
+            pitchMultiplier: 1.0,
+            volume: 1.0,
+            privacyRoute: .localNetworkOnly,
+            generation: SessionGeneration(rawValue: 1)
+        ))
+        await fulfillment(of: [backendFinished], timeout: 10)
+        XCTAssertEqual(getCalls.value, 0, "LocalNeuralTTSSynthesisBackend must send zero GET /v1/models probes")
+        XCTAssertEqual(postCalls.value, 1)
+
+        // 2. VoiceSynthesisCoordinator.speak succeeds with zero GET /v1/models requests
+        let arbitrator = VoiceAudioArbitrator.makeTestingInstance()
+        let outputCoordinator = SpeechOutputCoordinator(audioArbitrator: arbitrator)
+        let voiceCoordinator = VoiceSynthesisCoordinator(
+            registry: registry,
+            player: TTSNoOpPlaybackEngine(),
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            outputCoordinator: outputCoordinator
+        )
+        try await voiceCoordinator.speak(
+            text: "Direct coordinator call.",
+            privacyRoute: .localNetworkOnly,
+            preferredProviderID: SynthesisProviderRegistry.ProviderID.localNeuralTTS
+        )
+        XCTAssertEqual(getCalls.value, 0, "VoiceSynthesisCoordinator must send zero GET /v1/models probes")
+        XCTAssertEqual(postCalls.value, 2)
+
+        // 3. Explicit diagnostics probe() still checks GET /v1/models
+        let readiness = await provider.probe()
+        XCTAssertFalse(readiness.isReady)
+        XCTAssertEqual(getCalls.value, 1)
+    }
+}
+
+private final class TTSNoOpPlaybackEngine: SynthesisPlaybackEngine, @unchecked Sendable {
+    func play(_ audio: SynthesizedAudio) async throws {
+        _ = audio
+    }
+
+    func stop() async {}
 }
 
 private final class TTSLockedInt: @unchecked Sendable {

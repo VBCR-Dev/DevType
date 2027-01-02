@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "publishedVersion": "1.5.0",
-  "nextVersion": null,
+  "nextVersion": "1.6.0",
   "tag": "v1.5.0",
   "commit": "df1b3b7329f32df82ee10629c591ccb25a077c77",
   "generatedAt": "2026-12-24T20:38:40Z",
@@ -759,14 +759,14 @@
         "unit": "ms",
         "ceilingMs": 150.0
       },
-      "markdown.docs_corpus_preview_41": {
+      "markdown.docs_corpus_preview": {
         "label": "Markdown full docs corpus preview (39 files)",
         "suite": "MarkdownCompilerBenchmarkTests",
         "measuredMs": 85.28,
         "unit": "ms",
         "ceilingMs": 2000.0
       },
-      "markdown.docs_corpus_preview_html_42": {
+      "markdown.docs_corpus_preview_html": {
         "label": "Markdown full docs corpus preview HTML (39 files)",
         "suite": "MarkdownCompilerBenchmarkTests",
         "measuredMs": 70.51,
@@ -1089,7 +1089,7 @@
         "VoiceStreamingBenchmarkTests",
         "VoiceSynthesisBenchmarkTests"
       ],
-      "reportSha256": "fe95c289440da6678cae9cd7eb51d41b88038bd6260ee7f7c3ec4c369b6c61e4",
+      "reportSha256": "b23018dde155408725ade64f77f9fce1ad65ed9442b0300430105e5a5af2d6f3",
       "recordedAt": "2026-12-24T20:38:39.526263Z"
     },
     "liveGuiBaseline": {

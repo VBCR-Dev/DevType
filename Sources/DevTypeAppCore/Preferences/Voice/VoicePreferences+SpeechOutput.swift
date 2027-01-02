@@ -147,6 +147,22 @@ extension VoicePreferencesViewController {
             self?.handleSpeechPreviewLifecycleState(state)
         }
 
+        appleSpeechControlsContainer.orientation = .vertical
+        appleSpeechControlsContainer.spacing = 8
+        appleSpeechControlsContainer.detachesHiddenViews = true
+        appleSpeechControlsContainer.translatesAutoresizingMaskIntoConstraints = false
+        for subview in [
+            voiceRow,
+            voiceScopeRow,
+            unavailableSection,
+            localOverrideSection,
+            autoDetectLanguageRow,
+            autoDetectLanguageHint
+        ] {
+            appleSpeechControlsContainer.addArrangedSubview(subview)
+        }
+        appleSpeechControlsContainer.fillWidth()
+
         speechControlsContainer.orientation = .vertical
         speechControlsContainer.spacing = 8
         speechControlsContainer.detachesHiddenViews = true
@@ -154,12 +170,7 @@ extension VoicePreferencesViewController {
         for subview in [
             speechHint,
             providerRow,
-            voiceRow,
-            voiceScopeRow,
-            unavailableSection,
-            localOverrideSection,
-            autoDetectLanguageRow,
-            autoDetectLanguageHint,
+            appleSpeechControlsContainer,
             rateSection,
             pitchRow,
             volumeRow,
@@ -185,6 +196,7 @@ extension VoicePreferencesViewController {
         ])
 
         applySpeechEnabledPresentation(isEnabled: isSpeechSynthesisEnabledForPreview)
+        applySpeechProviderPresentation()
         return speechCard
     }
 
@@ -402,6 +414,7 @@ extension VoicePreferencesViewController {
             voiceSpeechProviderControl.selectedSegment = providerIndex
         }
         applyLocalTTSActiveProviderPresentation()
+        applySpeechProviderPresentation()
 
         let voices = VoiceResolutionPolicy.shared.admittedDescriptors(
             from: speechSynthesizer.availableVoices()
@@ -600,9 +613,29 @@ extension VoicePreferencesViewController {
         )
         speechControlsContainer.isHidden = !isEnabled
         speechDisabledNoticeLabel.isHidden = isEnabled
+        localTTSCard?.isHidden = !isEnabled
+        localTTSUseProviderSwitch.isEnabled = isEnabled
         if !isEnabled {
             clearSpeechPreviewError()
+            invalidateLocalTTSReadiness(resetPresentation: false)
         }
+        if isViewLoaded {
+            view.needsLayout = true
+        }
+    }
+
+    func applySpeechProviderPresentation() {
+        let isAppleSpeech = VoicePreferences.speechSynthesisProvider == .appleSpeech
+        appleSpeechControlsContainer.isHidden = !isAppleSpeech
+        voiceSpeechPitchSliderRow?.isHidden = !isAppleSpeech
+        voiceSpeechVoicePopup.isEnabled = isAppleSpeech
+        voiceSpeechScopeControl.isEnabled = isAppleSpeech
+        voiceSpeechUseLocalDefaultButton?.isEnabled = isAppleSpeech
+        voiceSpeechSwitchAllMacsDefaultButton?.isEnabled = isAppleSpeech
+        voiceSpeechUnavailableFollowSyncedButton?.isEnabled = isAppleSpeech
+        voiceSpeechClearLocalOverrideButton?.isEnabled = isAppleSpeech
+        voiceSpeechAutoDetectLanguageSwitch.isEnabled = isAppleSpeech
+        voiceSpeechPitchSlider.isEnabled = isAppleSpeech
         if isViewLoaded {
             view.needsLayout = true
         }
@@ -639,7 +672,7 @@ extension VoicePreferencesViewController {
             ?? VoiceSpeechController.shared
     }
 
-    private var isSpeechSynthesisEnabledForPreview: Bool {
+    var isSpeechSynthesisEnabledForPreview: Bool {
         speechPreviewOwningController.isSpeechSynthesisEnabled
     }
 
@@ -662,6 +695,14 @@ extension VoicePreferencesViewController {
 
         let resolvedVoiceID: String?
         if VoicePreferences.speechSynthesisProvider == .localNeuralTTS {
+            if isViewLoaded {
+                commitLocalTTSModelField()
+                commitLocalTTSVoiceField()
+                guard commitLocalTTSEndpointField() else {
+                    stopSpeechPreview()
+                    return
+                }
+            }
             resolvedVoiceID = VoicePreferences.localTTSVoice
         } else {
             switch VoiceResolutionPolicy.shared.resolveConfiguredVoice(
@@ -724,6 +765,13 @@ extension VoicePreferencesViewController {
             deadline: .now() + speechPreviewDebounceDelay,
             execute: workItem
         )
+    }
+
+    private func restartAppleSpeechPreviewIfActive(debounced: Bool) {
+        guard VoicePreferences.speechSynthesisProvider == .appleSpeech else {
+            return
+        }
+        restartSpeechPreviewIfActive(debounced: debounced)
     }
 
     func handleSpeechPreviewLifecycleState(_ state: SpeechUtteranceLifecycleState) {
@@ -792,6 +840,7 @@ extension VoicePreferencesViewController {
         guard providers.indices.contains(sender.selectedSegment) else { return }
         VoicePreferences.speechSynthesisProvider = providers[sender.selectedSegment]
         applyLocalTTSActiveProviderPresentation()
+        applySpeechProviderPresentation()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         restartSpeechPreviewIfActive(debounced: false)
     }
@@ -831,7 +880,7 @@ extension VoicePreferencesViewController {
                 VoicePreferences.localSpeechVoiceOverride = .systemDefault
             }
             reloadSpeechOutputControls()
-            restartSpeechPreviewIfActive(debounced: false)
+            restartAppleSpeechPreviewIfActive(debounced: false)
             return
         }
 
@@ -842,7 +891,7 @@ extension VoicePreferencesViewController {
         }
         reloadSpeechOutputControls()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-        restartSpeechPreviewIfActive(debounced: false)
+        restartAppleSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechScopeControlChanged(_ sender: NSSegmentedControl) {
@@ -876,14 +925,14 @@ extension VoicePreferencesViewController {
         }
 
         reloadSpeechOutputControls()
-        restartSpeechPreviewIfActive(debounced: false)
+        restartAppleSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechUseLocalDefaultButtonTapped() {
         clearSpeechPreviewError()
         VoicePreferences.localSpeechVoiceOverride = .systemDefault
         reloadSpeechOutputControls()
-        restartSpeechPreviewIfActive(debounced: false)
+        restartAppleSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechSwitchAllMacsDefaultButtonTapped() {
@@ -892,14 +941,14 @@ extension VoicePreferencesViewController {
         VoicePreferences.speechVoiceIdentifier = nil
         reloadSpeechOutputControls()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-        restartSpeechPreviewIfActive(debounced: false)
+        restartAppleSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechClearLocalOverrideButtonTapped() {
         clearSpeechPreviewError()
         VoicePreferences.localSpeechVoiceOverride = nil
         reloadSpeechOutputControls()
-        restartSpeechPreviewIfActive(debounced: false)
+        restartAppleSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechAutoDetectLanguageChanged() {
@@ -932,7 +981,7 @@ extension VoicePreferencesViewController {
         VoicePreferences.speechPitch = Float(sender.doubleValue)
         applySpeechPitchPresentation(VoicePreferences.speechPitch)
         notifySpeechSliderPreferenceChanged()
-        restartSpeechPreviewIfActive(debounced: true)
+        restartAppleSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechVolumeSliderChanged(_ sender: NSSlider) {

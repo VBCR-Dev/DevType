@@ -12,6 +12,7 @@ import ExpanderEngine
 final class VoicePreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate {
 
     weak var hotkeyManager: HotkeyManager?
+    weak var speechOutputCard: NSView?
 
     // Dictation Setup card
     let setupEnvironment: VoiceSetupEnvironment
@@ -182,6 +183,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceSpeechEnabledSwitch = NSSwitch()
     var voiceSpeechStatusPill: PillBadgeView?
     let speechControlsContainer = NSStackView()
+    let appleSpeechControlsContainer = NSStackView()
     let speechDisabledNoticeLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -249,6 +251,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let speechPreviewDebounceDelay: TimeInterval
 
     // Local Neural TTS (loopback speech synthesis)
+    var localTTSCard: GlassCardView?
     let localTTSUseProviderSwitch = NSSwitch()
     let localTTSEndpointField = NSTextField()
     let localTTSModelField = NSTextField()
@@ -362,6 +365,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let setupCard = makeVoiceSetupCard()
         let modelsCard = makeVoiceModelsCard()
         let localTTSCard = makeLocalTTSCard()
+        self.localTTSCard = localTTSCard
         let optionsCard = makeVoiceOptionsCard()
         let historyCard = makeVoiceHistoryCard()
         let perAppToneCard = makeVoicePerAppToneCard()
@@ -370,6 +374,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let triggersCard = makeVoiceTriggersCard()
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
+        self.speechOutputCard = speechOutputCard
         let cards = [
             setupCard,
             modelsCard,
@@ -386,6 +391,29 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             stack.addArrangedSubview(card)
         }
         pinWidth(of: cards, to: stack)
+    }
+
+    func card(for section: VoicePreferencesSection) -> NSView? {
+        switch section {
+        case .speechOutput:
+            return speechOutputCard
+        case .localTTS:
+            return localTTSCard
+        }
+    }
+
+    func scrollToSection(_ section: VoicePreferencesSection) {
+        guard isViewLoaded,
+              let scroll = view as? NSScrollView,
+              let document = scroll.documentView,
+              let targetCard = card(for: section) else { return }
+        scroll.layoutSubtreeIfNeeded()
+        document.layoutSubtreeIfNeeded()
+        let cardRect = targetCard.convert(targetCard.bounds, to: document)
+        let maxY = max(0, document.bounds.height - scroll.contentView.bounds.height)
+        let targetY = min(max(0, cardRect.minY - 12), maxY)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     override func reload() {
@@ -426,7 +454,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         refreshLocalLLMModelsPopup()
 
-        if localTTSEndpointField.currentEditor() == nil {
+        if localTTSEndpointField.currentEditor() == nil,
+           localTTSReadinessDisplayState != .invalidEndpoint {
             localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
         }
         if localTTSModelField.currentEditor() == nil {
@@ -530,9 +559,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        if field === localTTSEndpointField {
-            _ = commitLocalTTSEndpointField()
-        } else if field === localTTSModelField {
+        if field === localTTSModelField {
             commitLocalTTSModelField()
         } else if field === localTTSVoiceField {
             commitLocalTTSVoiceField()

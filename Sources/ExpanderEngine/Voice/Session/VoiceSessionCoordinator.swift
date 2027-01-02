@@ -75,6 +75,10 @@ public actor VoiceSessionCoordinator {
     /// reentrant at cleanup and MainActor hops, so a task bag alone is not installed early enough
     /// to prevent an older caller from resuming and publishing stale state.
     private var startAdmissionID: UUID?
+    /// Tracks a `lockInHandsFree()` request that arrived while `startSession` was suspended
+    /// before installing `activeState`. Scoped to `startAdmissionID` so a superseded or cancelled
+    /// start can never leak a hands-free lock into a later session.
+    private var pendingHandsFreeLockAdmissionID: UUID?
     /// Half-duplex audio lease held while the microphone tap is open for the active session.
     private var activeAudioLease: VoiceAudioArbitrator.CaptureLease?
 
@@ -545,7 +549,8 @@ public actor VoiceSessionCoordinator {
                 deadline: Date().addingTimeInterval(effectiveTimeout),
                 privacyRoute: plan.privacyRoute,
                 sessionID: session.id,
-                generation: replayGeneration
+                generation: replayGeneration,
+                targetBundleID: session.snapshot.targetLease.bundleIdentifier
             )
             if let candidateID = finalTranscript.correctionCandidate?.providerID,
                candidateID != corrector.descriptor.id,
@@ -666,6 +671,7 @@ public actor VoiceSessionCoordinator {
 
         let admissionID = UUID()
         startAdmissionID = admissionID
+        pendingHandsFreeLockAdmissionID = nil
 
         // Exclusive audio lifecycle: starting dictation immediately preempts all active speech
         // output (local neural TTS and on-device AVSpeechSynthesizer) and its arbitrator lease
@@ -724,8 +730,12 @@ public actor VoiceSessionCoordinator {
 
         let state = VoiceSessionState(snapshot: snapshot, phase: .preparing)
         self.activeState = state
+        let effectiveMode: DictationMode = pendingHandsFreeLockAdmissionID == admissionID ? .handsFree : mode
         if startAdmissionID == admissionID {
             startAdmissionID = nil
+        }
+        if pendingHandsFreeLockAdmissionID == admissionID {
+            pendingHandsFreeLockAdmissionID = nil
         }
 
         // Create session directory & manifest before capture starts. If this gate fails, do not
@@ -749,7 +759,7 @@ public actor VoiceSessionCoordinator {
 
         // Reduce start event
         _ = processEvent(
-            .startCapture(mode: mode),
+            .startCapture(mode: effectiveMode),
             generation: generation,
             enableLiveRecognition: enableLiveRecognition
         )
@@ -781,9 +791,17 @@ public actor VoiceSessionCoordinator {
             if startAdmissionID == admissionID {
                 startAdmissionID = nil
             }
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
+            }
             throw error
         }
-        guard startAdmissionID == admissionID else { throw CancellationError() }
+        guard startAdmissionID == admissionID else {
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
+            }
+            throw CancellationError()
+        }
     }
 
     /// Extends admission validation once the task bag and app insertion lease exist. A stale caller
@@ -801,6 +819,9 @@ public actor VoiceSessionCoordinator {
             let stillOwnsBag = taskBag === bag
             if startAdmissionID == admissionID {
                 startAdmissionID = nil
+            }
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
             }
             if stillOwnsBag {
                 taskBag = nil
@@ -826,7 +847,14 @@ public actor VoiceSessionCoordinator {
     public func lockInHandsFree() async -> Bool {
         let pendingCaptureStart = captureStartTask
         await pendingCaptureStart?.value
-        guard let state = activeState, taskBag != nil else { return false }
+        guard let state = activeState, taskBag != nil else {
+            if let admissionID = startAdmissionID {
+                pendingHandsFreeLockAdmissionID = admissionID
+                return true
+            }
+            return false
+        }
+        guard case .capturing = state.phase else { return false }
         let generation = state.snapshot.generation
         return processEvent(.lockInHandsFree, generation: generation)
     }
@@ -849,6 +877,7 @@ public actor VoiceSessionCoordinator {
     @discardableResult
     public func cancelSessionForTermination() async -> Bool {
         startAdmissionID = nil
+        pendingHandsFreeLockAdmissionID = nil
         if activeState == nil || taskBag == nil {
             await capture.cancelCapture()
             return false
@@ -1448,6 +1477,9 @@ public actor VoiceSessionCoordinator {
                 }
                 if case .completed(.savedButNotInserted) = phase {
                     onRecoverableSessionSaved?(snapshot.sessionID, recoverableCount, snapshot.createdAt)
+                } else if case .failed = phase,
+                          recoverableCount > 0 || hasRecoverableAudioArtifact(for: snapshot) {
+                    onRecoverableSessionSaved?(snapshot.sessionID, recoverableCount, snapshot.createdAt)
                 }
                 onPhaseChange?(phase)
                 onPhaseChangeWithGeneration?(phase, generation)
@@ -1633,7 +1665,8 @@ public actor VoiceSessionCoordinator {
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,
-                        generation: generation
+                        generation: generation,
+                        targetBundleID: snapshot.targetLease.bundleIdentifier
                     )
                     let resolvedCorrectionID = final.correctionCandidate?.providerID ?? corrector.descriptor.id
                     await self.recordCorrectionLatency(
@@ -1813,18 +1846,45 @@ public actor VoiceSessionCoordinator {
         }
     }
 
-    /// A final transcript may cross the live-typing commit barrier only when an accepted
-    /// rewriting provider actually produced its candidate. The requested preference is not
-    /// evidence: readiness resolution may have selected deterministic rules instead.
+    /// Any authoritative final transcript may request guarded cross-barrier replacement at the end
+    /// of a session:
+    /// - Accepted corrections (deterministic cleanup/dictionary rules, local LLM correctors, or
+    ///   Apple Intelligence transforms) with a concrete correction provider.
+    /// - Raw final transcripts (`.notApplicable` or `.fallbackToRaw`) produced by a non-Apple
+    ///   speech engine (such as Whisper or Gemini), which supersede the live Apple Speech preview.
+    ///
+    /// Actual transcript provenance (`correctionCandidate.providerID` / `rawTranscript.providerID`)
+    /// takes precedence over the requested provider in the snapshot. Destructive-replacement safety
+    /// is enforced downstream by `VoiceInsertionService.replacementPreservesDictatedText` and a
+    /// minimal-suffix verified `ErasePlan`.
     static func shouldReplaceOwnedText(
         finalTranscript: FinalTranscript,
         snapshot: VoiceSessionSnapshot
     ) -> Bool {
-        guard case .accepted = finalTranscript.validationOutcome else { return false }
-        let actualProviderID = finalTranscript.correctionCandidate?.providerID
-            ?? snapshot.resolvedCorrectionProvider?.id
-        guard let actualProviderID else { return false }
-        return AITransformCorrector.isTransformProvider(actualProviderID)
+        switch finalTranscript.validationOutcome {
+        case .accepted:
+            let actualProviderID = finalTranscript.correctionCandidate?.providerID
+                ?? snapshot.resolvedCorrectionProvider?.id
+            guard let actualProviderID,
+                  !actualProviderID.isEmpty,
+                  actualProviderID != "deterministic.none" else {
+                return false
+            }
+            return true
+        case .notApplicable, .fallbackToRaw:
+            let actualSpeechProviderID = finalTranscript.rawTranscript.providerID.isEmpty
+                ? (snapshot.resolvedSpeechProvider?.id ?? snapshot.speechProvider.id)
+                : finalTranscript.rawTranscript.providerID
+            guard !actualSpeechProviderID.isEmpty else { return false }
+            return !isAppleSpeechProvider(actualSpeechProviderID)
+        case .rejected:
+            return false
+        }
+    }
+
+    private static func isAppleSpeechProvider(_ providerID: String) -> Bool {
+        providerID == VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy
+            || providerID == VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer
     }
 
     private func handlePersistenceFailure(
@@ -1968,6 +2028,20 @@ public actor VoiceSessionCoordinator {
         let final = activeState?.finalTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !final.isEmpty { return final.count }
         return activeState?.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+    }
+
+    private func hasRecoverableAudioArtifact(for snapshot: VoiceSessionSnapshot) -> Bool {
+        if let artifact = activeState?.audioArtifact,
+           artifact.byteCount > VoiceRecoveryService.emptyCaptureByteCount {
+            return true
+        }
+        let cafURL = store.sessionDirectory(for: snapshot.sessionID).appendingPathComponent("capture.caf")
+        guard let values = try? cafURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize else {
+            return false
+        }
+        return Int64(max(0, size)) > VoiceRecoveryService.emptyCaptureByteCount
     }
 
     private static func terminalDiagnostic(

@@ -179,6 +179,174 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
 
         button.performClick(nil)
         XCTAssertEqual(opened, [.systemSettings(.microphone), .voicePreferences, .soundSettings])
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.synthesisDisabled"),
+            action: .setup(.voicePreferencesSection(.speechOutput))
+        ))
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(button.title, loc.s("voice.hud.voicePreferences"))
+        XCTAssertEqual(button.accessibilityLabel(), loc.s("voice.hud.voicePreferences"))
+
+        button.performClick(nil)
+        XCTAssertEqual(
+            opened,
+            [
+                .systemSettings(.microphone),
+                .voicePreferences,
+                .soundSettings,
+                .voicePreferencesSection(.speechOutput)
+            ]
+        )
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.localTTSUnavailable"),
+            action: .setup(.voicePreferencesSection(.localTTS))
+        ))
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(button.title, loc.s("voice.hud.voicePreferences"))
+        XCTAssertEqual(button.accessibilityLabel(), loc.s("voice.hud.voicePreferences"))
+
+        button.performClick(nil)
+        XCTAssertEqual(
+            opened,
+            [
+                .systemSettings(.microphone),
+                .voicePreferences,
+                .soundSettings,
+                .voicePreferencesSection(.speechOutput),
+                .voicePreferencesSection(.localTTS)
+            ]
+        )
+    }
+
+    func testOpeningVoicePreferencesWithSectionScrollsToTargetCardOnFirstAndRepeatOpens() throws {
+        _ = NSApplication.shared
+        let controller = PreferencesWindowController()
+        defer { controller.window?.close() }
+
+        // First presentation with an explicit Speech Output section must bypass the top reset.
+        controller.show(tab: .voice, voiceSection: .speechOutput, hotkeyManager: nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let prefs = try XCTUnwrap(controller.window?.contentViewController as? PreferencesViewController)
+        let voicePane = prefs.voicePaneForTesting
+        let scroll = try XCTUnwrap(voicePane.view as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        let speechOutputCard = try XCTUnwrap(voicePane.speechOutputCard)
+        let localTTSCard = try XCTUnwrap(voicePane.localTTSCard)
+
+        XCTAssertEqual(prefs.selectedTab, .voice)
+        XCTAssertGreaterThan(
+            scroll.contentView.bounds.origin.y,
+            0,
+            "First open to Speech Output must scroll past the top of the Voice pane"
+        )
+        let speechRect = speechOutputCard.convert(speechOutputCard.bounds, to: document)
+        XCTAssertTrue(
+            scroll.contentView.documentVisibleRect.intersects(speechRect),
+            "Speech Output card must be visible after opening .speechOutput"
+        )
+
+        // Repeat open directly to Local Neural Speech after scrolling back to the top.
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        controller.show(tab: .voice, voiceSection: .localTTS, hotkeyManager: nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertEqual(prefs.selectedTab, .voice)
+        XCTAssertGreaterThan(
+            scroll.contentView.bounds.origin.y,
+            0,
+            "Repeat open to Local Neural Speech must scroll past the top of the Voice pane"
+        )
+        let localTTSRect = localTTSCard.convert(localTTSCard.bounds, to: document)
+        XCTAssertTrue(
+            scroll.contentView.documentVisibleRect.intersects(localTTSRect),
+            "Local Neural Speech card must be visible after opening .localTTS"
+        )
+
+        // Switching away and reopening to Speech Output scrolls back to Speech Output.
+        controller.show(tab: .general, hotkeyManager: nil)
+        controller.show(tab: .voice, voiceSection: .speechOutput, hotkeyManager: nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertEqual(prefs.selectedTab, .voice)
+        let refreshedSpeechRect = speechOutputCard.convert(speechOutputCard.bounds, to: document)
+        XCTAssertTrue(
+            scroll.contentView.documentVisibleRect.intersects(refreshedSpeechRect),
+            "Speech Output card must be visible on repeat open from another tab"
+        )
+    }
+
+    func testVoiceHUDSpeakingFallbackSetupActionStopsSpeechBeforeOpeningPreferences() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+
+        var events: [String] = []
+        var opened: [VoiceSetupDestination] = []
+        hud.onStopSpeaking = {
+            events.append("stop")
+        }
+        hud.openSetupDestination = { destination in
+            events.append("open")
+            opened.append(destination)
+        }
+
+        let fallback = SpeechVoiceFallbackInfo(
+            removedVoiceIdentifier: "com.apple.voice.enhanced.en-US.MissingSynced",
+            fallbackVoiceName: "Samantha",
+            source: .synced
+        )
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 8, totalUTF16Length: 16)
+
+        hud.updateState(.speaking(
+            text: "Fallback speech.",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha",
+            voiceFallback: fallback
+        ))
+        let button = hud.recoverButtonForTesting
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["stop", "open"])
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
+
+        events.removeAll()
+        opened.removeAll()
+
+        hud.updateState(.speaking(
+            text: "Fallback speech.",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha",
+            voiceFallback: fallback
+        ))
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["stop", "open"])
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
+
+        events.removeAll()
+        opened.removeAll()
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.geminiKeyMissing"),
+            action: .setup(.voicePreferences)
+        ))
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["open"], "Non-speaking error setup actions must not invoke onStopSpeaking.")
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
     }
 
     func testVoiceHUDNamesTheEngineThatTookOverUntilTheNextRecording() {
