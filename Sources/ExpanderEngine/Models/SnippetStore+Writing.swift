@@ -602,10 +602,60 @@ extension SnippetStore {
             lock.unlock()
             let document = SnippetDocument(groups: Self.sanitizeGroups(currentGroups))
 
+            let fm = FileManager.default
+            let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: targetDir)
+            let groupsDirExistedBefore = fm.fileExists(atPath: groupsDir.path)
+            let manifestExistedBefore = fm.fileExists(
+                atPath: LibraryDirectoryFormat.manifestURL(in: targetDir).path
+            )
+            let secretsExistedBefore = fm.fileExists(
+                atPath: LibraryDirectoryFormat.secretsURL(in: targetDir).path
+            )
+            let existingGroupFilesBefore = Set((try? fm.contentsOfDirectory(atPath: groupsDir.path)) ?? [])
+
+            let cleanupWrittenDirectoryFiles: ([String]?) -> Void = { writtenRelativePaths in
+                if let writtenRelativePaths {
+                    for relPath in writtenRelativePaths {
+                        if relPath == LibraryDirectoryFormat.manifestFileName, manifestExistedBefore {
+                            continue
+                        }
+                        if relPath == LibraryDirectoryFormat.secretsFileName, secretsExistedBefore {
+                            continue
+                        }
+                        let groupPrefix = "\(LibraryDirectoryFormat.groupsDirectoryName)/"
+                        if relPath.hasPrefix(groupPrefix) {
+                            let fileName = String(relPath.dropFirst(groupPrefix.count))
+                            if existingGroupFilesBefore.contains(fileName) {
+                                continue
+                            }
+                        }
+                        try? fm.removeItem(at: targetDir.appendingPathComponent(relPath))
+                    }
+                } else {
+                    if !manifestExistedBefore {
+                        try? fm.removeItem(at: LibraryDirectoryFormat.manifestURL(in: targetDir))
+                    }
+                    if !secretsExistedBefore {
+                        try? fm.removeItem(at: LibraryDirectoryFormat.secretsURL(in: targetDir))
+                    }
+                    if let currentGroupFiles = try? fm.contentsOfDirectory(atPath: groupsDir.path) {
+                        for name in currentGroupFiles where !existingGroupFilesBefore.contains(name) {
+                            try? fm.removeItem(at: groupsDir.appendingPathComponent(name))
+                        }
+                    }
+                }
+                if !groupsDirExistedBefore,
+                   let remaining = try? fm.contentsOfDirectory(atPath: groupsDir.path),
+                   remaining.isEmpty {
+                    try? fm.removeItem(at: groupsDir)
+                }
+            }
+
             let writeResult: LibraryDirectoryFormat.WriteResult
             do {
                 writeResult = try LibraryDirectoryFormat.writeDirectory(at: targetDir, document: document)
             } catch {
+                cleanupWrittenDirectoryFiles(nil)
                 rollbackStagedAssets()
                 cleanupEmptyTargetDir()
                 return (
@@ -621,7 +671,9 @@ extension SnippetStore {
 
             // 4. Read back and verify before switching.
             guard verifyDirectory(targetDir, document) else {
+                cleanupWrittenDirectoryFiles(writeResult.writtenRelativePaths)
                 rollbackStagedAssets()
+                cleanupEmptyTargetDir()
                 return (
                     DirectoryMigrationResult(
                         success: false,

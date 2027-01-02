@@ -423,81 +423,248 @@ public enum LibraryDirectoryFormat {
         return (desiredPayloads, usedGroupFiles)
     }
 
+    enum WriteStage: Equatable {
+        case stage
+        case backup
+        case commit
+        case removeStale
+    }
+
+    typealias WriteFaultInjector = (_ stage: WriteStage, _ relativePath: String) throws -> Void
+
+    private static let writeFaultInjectorLock = NSLock()
+    private static var _writeFaultInjector: WriteFaultInjector?
+
+    /// Internal test hook for deterministically injecting mid-write I/O errors during
+    /// `writeDirectory`. Always reset to `nil` after use.
+    static var writeFaultInjector: WriteFaultInjector? {
+        get {
+            writeFaultInjectorLock.lock()
+            defer { writeFaultInjectorLock.unlock() }
+            return _writeFaultInjector
+        }
+        set {
+            writeFaultInjectorLock.lock()
+            _writeFaultInjector = newValue
+            writeFaultInjectorLock.unlock()
+        }
+    }
+
     /// Writes a `SnippetDocument` into `root`, rewriting ONLY files whose SHA-256 digest
     /// changed relative to `previousDigests` (or that do not yet exist on disk) and removing
-    /// group files for deleted groups. Every written file is written atomically.
+    /// group files for deleted groups. All changed payloads are staged in a same-volume
+    /// temporary directory before committing, and rolled back on any error.
     static func writeDirectory(
         at root: URL,
         document: SnippetDocument,
-        previousDigests: [String: SnippetStore.FileDigest] = [:]
+        previousDigests: [String: SnippetStore.FileDigest] = [:],
+        faultInjector: WriteFaultInjector? = nil
     ) throws -> WriteResult {
-        try writeDirectory(at: root, encoded: encodedFiles(for: document), previousDigests: previousDigests)
+        try writeDirectory(
+            at: root,
+            encoded: encodedFiles(for: document),
+            previousDigests: previousDigests,
+            faultInjector: faultInjector
+        )
     }
 
     /// Writes payloads already produced (and bounded) by `encodedFiles(for:)`.
     static func writeDirectory(
         at root: URL,
         encoded: EncodedFiles,
-        previousDigests: [String: SnippetStore.FileDigest] = [:]
+        previousDigests: [String: SnippetStore.FileDigest] = [:],
+        faultInjector: WriteFaultInjector? = nil
     ) throws -> WriteResult {
         let fm = FileManager.default
         let groupsDir = groupsDirectoryURL(in: root)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
+        let rootExistedBefore = fm.fileExists(atPath: root.path)
+        let groupsDirExistedBefore = fm.fileExists(atPath: groupsDir.path)
+        let activeFaultInjector = faultInjector ?? Self.writeFaultInjector
 
-        let desiredPayloads = encoded.payloads
-        let usedGroupFiles = encoded.groupFileNames
-
-        var newDigests: [String: SnippetStore.FileDigest] = [:]
-        var written: [String] = []
-        var removed: [String] = []
-
-        // Write only modified or missing files atomically.
-        for relPath in desiredPayloads.keys.sorted() {
-            guard let data = desiredPayloads[relPath] else { continue }
-            let newDigest = SnippetStore.FileDigest.sha(SnippetStore.sha256(of: data))
-            newDigests[relPath] = newDigest
-            let destination = root.appendingPathComponent(relPath)
-            let onDiskMatches: Bool
-            if previousDigests[relPath] == newDigest, fm.fileExists(atPath: destination.path) {
-                onDiskMatches = true
-            } else if fm.fileExists(atPath: destination.path),
-                      SnippetStore.currentFileDigest(at: destination) == newDigest {
-                onDiskMatches = true
-            } else {
-                onDiskMatches = false
+        let cleanupCreatedDirectories: () -> Void = {
+            if !groupsDirExistedBefore,
+               let remaining = try? fm.contentsOfDirectory(atPath: groupsDir.path),
+               remaining.isEmpty {
+                try? fm.removeItem(at: groupsDir)
             }
-            guard !onDiskMatches else { continue }
-            try data.write(to: destination, options: .atomic)
-            written.append(relPath)
+            if !rootExistedBefore,
+               let remaining = try? fm.contentsOfDirectory(atPath: root.path),
+               remaining.isEmpty {
+                try? fm.removeItem(at: root)
+            }
         }
 
-        // Remove stale group files that are no longer part of the library (never touch conflict
-        // copies). Only a file DevType itself last wrote or read, still byte-identical to that
-        // version, is removed: a group file another Mac synced in since then is not in
-        // `previousDigests` (or no longer matches it) and is kept, so the next read picks it up
-        // instead of a concurrent add being deleted.
-        if let existingGroupFiles = try? fm.contentsOfDirectory(atPath: groupsDir.path) {
-            for name in existingGroupFiles.sorted() {
-                guard name.hasSuffix(".json"), !isProviderConflictCopyName(name) else { continue }
-                guard !usedGroupFiles.contains(name) else { continue }
-                let relPath = "\(groupsDirectoryName)/\(name)"
-                let staleURL = groupsDir.appendingPathComponent(name)
-                guard let known = previousDigests[relPath], case .sha = known,
-                      SnippetStore.currentFileDigest(at: staleURL) == known else {
-                    continue
+        do {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
+
+            let desiredPayloads = encoded.payloads
+            let usedGroupFiles = encoded.groupFileNames
+
+            var newDigests: [String: SnippetStore.FileDigest] = [:]
+            var filesToWrite: [(relPath: String, data: Data)] = []
+
+            // Determine which files are modified or missing without touching live files yet.
+            for relPath in desiredPayloads.keys.sorted() {
+                guard let data = desiredPayloads[relPath] else { continue }
+                let newDigest = SnippetStore.FileDigest.sha(SnippetStore.sha256(of: data))
+                newDigests[relPath] = newDigest
+                let destination = root.appendingPathComponent(relPath)
+                let onDiskMatches: Bool
+                if previousDigests[relPath] == newDigest, fm.fileExists(atPath: destination.path) {
+                    onDiskMatches = true
+                } else if fm.fileExists(atPath: destination.path),
+                          SnippetStore.currentFileDigest(at: destination) == newDigest {
+                    onDiskMatches = true
+                } else {
+                    onDiskMatches = false
                 }
-                try fm.removeItem(at: staleURL)
-                removed.append(relPath)
+                guard !onDiskMatches else { continue }
+                filesToWrite.append((relPath: relPath, data: data))
             }
-        }
 
-        return WriteResult(
-            writtenRelativePaths: written,
-            removedRelativePaths: removed,
-            fileDigests: newDigests,
-            compositeDigest: compositeDigest(from: newDigests)
-        )
+            // Identify stale group files that are no longer part of the library (never touch
+            // conflict copies). Only a file DevType itself last wrote or read, still byte-identical
+            // to that version, is scheduled for removal: a group file another Mac synced in since
+            // then is not in `previousDigests` (or no longer matches it) and is kept, so the next
+            // read picks it up instead of a concurrent add being deleted.
+            var staleGroupRelPaths: [String] = []
+            if let existingGroupFiles = try? fm.contentsOfDirectory(atPath: groupsDir.path) {
+                for name in existingGroupFiles.sorted() {
+                    guard name.hasSuffix(".json"), !isProviderConflictCopyName(name) else { continue }
+                    guard !usedGroupFiles.contains(name) else { continue }
+                    let relPath = "\(groupsDirectoryName)/\(name)"
+                    let staleURL = groupsDir.appendingPathComponent(name)
+                    guard let known = previousDigests[relPath], case .sha = known,
+                          SnippetStore.currentFileDigest(at: staleURL) == known else {
+                        continue
+                    }
+                    staleGroupRelPaths.append(relPath)
+                }
+            }
+
+            // Commit group files and `secrets.json` before `manifest.json`.
+            let orderedWrites = filesToWrite.sorted { lhs, rhs in
+                let lhsIsManifest = lhs.relPath == manifestFileName
+                let rhsIsManifest = rhs.relPath == manifestFileName
+                if lhsIsManifest != rhsIsManifest {
+                    return !lhsIsManifest
+                }
+                return lhs.relPath < rhs.relPath
+            }
+
+            guard !orderedWrites.isEmpty || !staleGroupRelPaths.isEmpty else {
+                return WriteResult(
+                    writtenRelativePaths: [],
+                    removedRelativePaths: [],
+                    fileDigests: newDigests,
+                    compositeDigest: compositeDigest(from: newDigests)
+                )
+            }
+
+            // Create a same-volume temporary transaction directory outside `root` so staging and
+            // rollback backups never pollute the library directory or trigger cloud-sync churn.
+            let transactionDir = try fm.url(
+                for: .itemReplacementDirectory,
+                in: .userDomainMask,
+                appropriateFor: root,
+                create: true
+            )
+            defer { try? fm.removeItem(at: transactionDir) }
+
+            let stagingDir = transactionDir.appendingPathComponent("staging", isDirectory: true)
+            let rollbackDir = transactionDir.appendingPathComponent("rollback", isDirectory: true)
+            try fm.createDirectory(
+                at: stagingDir.appendingPathComponent(groupsDirectoryName, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            try fm.createDirectory(
+                at: rollbackDir.appendingPathComponent(groupsDirectoryName, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+
+            var backedUpOverwrites = Set<String>()
+            var touchedOverwrites: [String] = []
+            var touchedCreations: [String] = []
+            var movedStaleRelPaths: [String] = []
+            var written: [String] = []
+
+            let restoreFromRollback: (String) -> Void = { relPath in
+                let rollbackURL = rollbackDir.appendingPathComponent(relPath)
+                let destinationURL = root.appendingPathComponent(relPath)
+                guard fm.fileExists(atPath: rollbackURL.path) else { return }
+                if fm.fileExists(atPath: destinationURL.path) {
+                    _ = try? fm.replaceItemAt(destinationURL, withItemAt: rollbackURL)
+                } else {
+                    try? fm.moveItem(at: rollbackURL, to: destinationURL)
+                }
+            }
+
+            do {
+                // Phase 1: Stage every new or modified payload before touching any live file.
+                for item in orderedWrites {
+                    try activeFaultInjector?(.stage, item.relPath)
+                    let stagedURL = stagingDir.appendingPathComponent(item.relPath)
+                    try item.data.write(to: stagedURL)
+                }
+
+                // Phase 2: Back up each live file scheduled for overwrite into the rollback area.
+                for item in orderedWrites {
+                    let destinationURL = root.appendingPathComponent(item.relPath)
+                    guard fm.fileExists(atPath: destinationURL.path) else { continue }
+                    try activeFaultInjector?(.backup, item.relPath)
+                    let rollbackURL = rollbackDir.appendingPathComponent(item.relPath)
+                    try fm.copyItem(at: destinationURL, to: rollbackURL)
+                    backedUpOverwrites.insert(item.relPath)
+                }
+
+                // Phase 3: Commit staged group files and `secrets.json` before `manifest.json`.
+                for item in orderedWrites {
+                    let stagedURL = stagingDir.appendingPathComponent(item.relPath)
+                    let destinationURL = root.appendingPathComponent(item.relPath)
+                    try activeFaultInjector?(.commit, item.relPath)
+                    if backedUpOverwrites.contains(item.relPath) {
+                        touchedOverwrites.append(item.relPath)
+                        _ = try fm.replaceItemAt(destinationURL, withItemAt: stagedURL)
+                    } else {
+                        touchedCreations.append(item.relPath)
+                        try fm.moveItem(at: stagedURL, to: destinationURL)
+                    }
+                    written.append(item.relPath)
+                }
+
+                // Phase 4: Move stale group files to the rollback area only after all new payloads
+                // are in place. On success, `defer` deletes `transactionDir` along with them.
+                for relPath in staleGroupRelPaths {
+                    let staleURL = root.appendingPathComponent(relPath)
+                    let rollbackURL = rollbackDir.appendingPathComponent(relPath)
+                    try activeFaultInjector?(.removeStale, relPath)
+                    try fm.moveItem(at: staleURL, to: rollbackURL)
+                    movedStaleRelPaths.append(relPath)
+                }
+            } catch {
+                for relPath in movedStaleRelPaths.reversed() {
+                    restoreFromRollback(relPath)
+                }
+                for relPath in touchedOverwrites.reversed() {
+                    restoreFromRollback(relPath)
+                }
+                for relPath in touchedCreations.reversed() {
+                    try? fm.removeItem(at: root.appendingPathComponent(relPath))
+                }
+                throw error
+            }
+
+            return WriteResult(
+                writtenRelativePaths: written,
+                removedRelativePaths: movedStaleRelPaths,
+                fileDigests: newDigests,
+                compositeDigest: compositeDigest(from: newDigests)
+            )
+        } catch {
+            cleanupCreatedDirectories()
+            throw error
+        }
     }
 
     /// Reads back a directory library and confirms it decodes identically to `expected`.
