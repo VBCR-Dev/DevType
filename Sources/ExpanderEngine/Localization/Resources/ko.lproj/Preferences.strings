@@ -1045,3 +1045,13 @@
 "prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab 또는 Return";
 "prefs.snippets.autocomplete.numberShortcuts" = "⌘1–⌘9로 제안을 바로 선택";
 "prefs.snippets.autocomplete.hint" = "입력하는 동안 일치하는 스니펫 트리거를 비활성 팝업으로 표시합니다. 보안 입력 중, 음소거된 앱 또는 비밀 스니펫에는 표시되지 않습니다.";
+"prefs.autocorrect.card" = "자동 수정";
+"prefs.autocorrect.doubleCapitals" = "앞 두 글자 대문자 오타 수정 (THis → This)";
+"prefs.autocorrect.sentenceStart" = "새 문장의 첫 단어 대문자화";
+"prefs.autocorrect.hint" = "선택형 규칙은 일치하는 스니펫이 없을 때만 동작하며 보안 입력란에서는 실행되지 않습니다. 수정 직후 Backspace 키를 누르면 원래대로 되돌릴 수 있습니다. 터미널과 IDE는 기본적으로 제외됩니다.";
+"prefs.autocorrect.excluded.title" = "제외할 앱 (번들 ID)";
+"prefs.autocorrect.excluded.placeholder" = "com.example.app";
+"prefs.autocorrect.excluded.add" = "추가";
+"prefs.autocorrect.excluded.reset" = "기본값 복원";
+"prefs.autocorrect.excluded.remove.ax" = "자동 수정 제외 목록에서 %@ 제거";
+"prefs.autocorrect.excluded.empty" = "제외된 앱이 없습니다. 터미널은 계속 자동으로 제외됩니다.";

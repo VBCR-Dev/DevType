@@ -823,6 +823,8 @@ extension SnippetManagerViewController {
             cloned.parentID = newParentID
             cloned.snippets = clonedSnippets
             cloned.mountOrigin = nil
+            // A duplicate belongs to the user, so it is not the installed starter pack.
+            cloned.starterPackID = nil
             clonedGroups.append(cloned)
         }
 

@@ -1050,3 +1050,13 @@
 "prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab or Return";
 "prefs.snippets.autocomplete.numberShortcuts" = "Allow ⌘1–⌘9 to accept suggestions directly";
 "prefs.snippets.autocomplete.hint" = "Shows matching snippet triggers in a non-activating popup as you type. Never queries or displays during Secure Event Input, in muted apps, or for secret snippets.";
+"prefs.autocorrect.card" = "Auto-Correction";
+"prefs.autocorrect.doubleCapitals" = "Fix accidental double-initial capitals (THis → This)";
+"prefs.autocorrect.sentenceStart" = "Capitalize the first word of a new sentence";
+"prefs.autocorrect.hint" = "Opt-in rules run only when no snippet matches and never in Secure Input fields. Press Backspace right after a fix to undo it. Terminals and IDEs are excluded by default.";
+"prefs.autocorrect.excluded.title" = "Excluded apps (bundle IDs)";
+"prefs.autocorrect.excluded.placeholder" = "com.example.app";
+"prefs.autocorrect.excluded.add" = "Add";
+"prefs.autocorrect.excluded.reset" = "Reset Defaults";
+"prefs.autocorrect.excluded.remove.ax" = "Remove %@ from auto-correction exclusions";
+"prefs.autocorrect.excluded.empty" = "No custom exclusions. Terminals remain excluded automatically.";

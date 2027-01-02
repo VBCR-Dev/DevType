@@ -1132,6 +1132,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// (`.overrideParentScope`). Never bypasses a disabled ancestor group.
     /// Backward-compatible via `decodeIfPresent` and omitted on encode when default.
     public var scopeInheritanceMode: GroupScopeInheritanceMode
+    /// Optional curated starter-pack identifier (for example, `"starter.english-typos"`).
+    /// Backward-compatible via `decodeIfPresent` (defaults to `nil` for user-created groups).
+    public var starterPackID: String?
     /// Transient runtime metadata for groups originating from a mounted secondary folder.
     /// Never persisted to disk and excluded from `Equatable`/`Hashable`.
     public var mountOrigin: MountOrigin?
@@ -1169,7 +1172,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeInQuickSearch: Bool = true,
         triggerPrefix: String = "",
         triggerSuffix: String = "",
-        scopeInheritanceMode: GroupScopeInheritanceMode = .inheritAndRestrict
+        scopeInheritanceMode: GroupScopeInheritanceMode = .inheritAndRestrict,
+        starterPackID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1194,6 +1198,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.triggerPrefix = triggerPrefix
         self.triggerSuffix = triggerSuffix
         self.scopeInheritanceMode = scopeInheritanceMode
+        self.starterPackID = starterPackID
         self.mountOrigin = nil
     }
 
@@ -1221,6 +1226,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
             && lhs.triggerPrefix == rhs.triggerPrefix
             && lhs.triggerSuffix == rhs.triggerSuffix
             && lhs.scopeInheritanceMode == rhs.scopeInheritanceMode
+            && lhs.starterPackID == rhs.starterPackID
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -1247,6 +1253,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         hasher.combine(triggerPrefix)
         hasher.combine(triggerSuffix)
         hasher.combine(scopeInheritanceMode)
+        hasher.combine(starterPackID)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1256,6 +1263,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeExecPatterns, excludeExecPatterns
         case expansionPolicy, caseMode, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
         case scopeInheritanceMode
+        case starterPackID
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1305,6 +1313,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         if scopeInheritanceMode != .inheritAndRestrict {
             try c.encode(scopeInheritanceMode, forKey: .scopeInheritanceMode)
         }
+        try c.encodeIfPresent(starterPackID, forKey: .starterPackID)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1333,6 +1342,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
         scopeInheritanceMode = try c.decodeIfPresent(GroupScopeInheritanceMode.self, forKey: .scopeInheritanceMode)
             ?? .inheritAndRestrict
+        starterPackID = try c.decodeIfPresent(String.self, forKey: .starterPackID)
         mountOrigin = nil
     }
 }
