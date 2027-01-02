@@ -1,0 +1,26 @@
+name: Save Swift build cache
+description: >
+  Save the debug .build for later pull requests. Run it straight after `swift build --build-tests`,
+  before anything else writes to .build. It does nothing outside a clean run on main.
+
+inputs:
+  cache-id:
+    description: The swift-build-cache action's cache-id output.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Keep this condition the opposite of swift-build-cache's: a job that restored a cache must not
+    # save one, or a wrong object could be handed on from run to run.
+    - name: Record source times
+      if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+      shell: bash
+      run: python3 ./Scripts/ci-source-mtimes.py save
+
+    - name: Save .build
+      if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .build
+        key: ${{ inputs.cache-id }}-debug-${{ github.sha }}

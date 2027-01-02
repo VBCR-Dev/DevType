@@ -190,6 +190,24 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("!cancelled() &&", self.jobs[name], name)
             self.assertIn(f"needs.route.outputs.{output} != 'false'", self.jobs[name], name)
 
+    def test_no_job_outlives_a_cancelled_run(self):
+        """One always() job left queued in a superseded run keeps the next push's run pending."""
+        for name, job in self.jobs.items():
+            self.assertNotRegex(job, r"(?m)^(?!\s*#).*always\(\)", name)
+        gate = self.jobs["benchmark-pr-extended-gate"]
+        self.assertIn("!cancelled() &&", gate)
+        self.assertIn("needs.route.outputs.benchmark_extended != 'false'", gate)
+
+    def test_build_cache_changes_run_every_gate(self):
+        """A wrong restored build could pass a broken change, so nothing may be skipped for these."""
+        for path in (
+            ".github/actions/swift-build-cache/action.yml",
+            ".github/actions/save-swift-build-cache/action.yml",
+            "Scripts/ci-source-mtimes.py",
+        ):
+            self.assertTrue((ROOT / path).is_file(), path)
+            self.assertTrue(any(ROUTE.fnmatch.fnmatchcase(path, glob) for glob in ROUTE.EVERYTHING), path)
+
     def test_route_job_exports_every_gate(self):
         for output in (*ROUTE.GATES, "suites"):
             self.assertIn(f"      {output}: ${{{{ steps.route.outputs.{output} }}}}", self.jobs["route"])

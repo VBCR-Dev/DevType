@@ -1,12 +1,22 @@
 name: Swift build cache
 description: >
-  Select the pinned Xcode for this runner label, restore a .build cache scoped to
-  that label and Xcode version, and drop module caches compiled in a different checkout.
+  Select the pinned Xcode for this runner label and, for debug builds of pull requests and main
+  pushes, restore the newest .build that save-swift-build-cache saved for that label and Xcode.
 
 inputs:
   runner:
     description: Runner label (macos-15 or xcode-27). It picks the Xcode and isolates the cache.
     required: true
+  incremental:
+    description: >
+      'true' restores the debug build cache. Leave it off for release builds: whole-module
+      optimisation recompiles the engine after any edit, so restoring costs more than it saves.
+    default: 'false'
+
+outputs:
+  cache-id:
+    description: Cache identity for save-swift-build-cache.
+    value: ${{ steps.cachekey.outputs.id }}
 
 runs:
   using: composite
@@ -55,13 +65,25 @@ runs:
         id="$(./Scripts/ci-cache-key.sh "${{ inputs.runner }}" "${{ steps.toolchain.outputs.xcode }}")"
         echo "id=${id}" >> "${GITHUB_OUTPUT}"
 
-    - name: Cache SwiftPM build
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # Restore only. A shared key that any job could save once held a 392 KB .build from a job that
+    # builds elsewhere, and since the key kept matching, every Xcode 27 job started cold.
+    # Postsubmit batches, manual runs and releases restore nothing: they check main from a clean
+    # build, and postsubmit saves the next cache from it.
+    - name: Restore debug build
+      if: >-
+        inputs.incremental == 'true' &&
+        (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .build
-        key: ${{ steps.cachekey.outputs.id }}-${{ hashFiles('Package.resolved') }}
+        key: ${{ steps.cachekey.outputs.id }}-debug-${{ github.sha }}
         restore-keys: |
-          ${{ steps.cachekey.outputs.id }}-
+          ${{ steps.cachekey.outputs.id }}-debug-
+
+    - name: Restore source times
+      if: inputs.incremental == 'true'
+      shell: bash
+      run: python3 ./Scripts/ci-source-mtimes.py restore
 
     - name: Drop stale module caches
       shell: bash

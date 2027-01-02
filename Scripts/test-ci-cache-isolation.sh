@@ -95,7 +95,7 @@ else
   echo "ok: workflows do not key the cache on runner.os"
   PASS=$((PASS + 1))
 fi
-if grep -n 'actions/cache@' "${ROOT}/.github/workflows/ci.yml" "${ROOT}/.github/workflows/release.yml"; then
+if grep -nE 'actions/cache(/(save|restore))?@' "${ROOT}/.github/workflows/ci.yml" "${ROOT}/.github/workflows/release.yml"; then
   echo "FAIL: a workflow inlines actions/cache; the key must stay in swift-build-cache" >&2
   FAIL=$((FAIL + 1))
 else
@@ -119,5 +119,37 @@ for wf in ci.yml release.yml; do
     PASS=$((PASS + 1))
   fi
 done
+
+# A job that restores must never save, and only a clean run on main may save. Otherwise one bad or
+# near-empty .build is handed to every later run.
+save="${ROOT}/.github/actions/save-swift-build-cache/action.yml"
+if grep -nE 'uses: actions/cache(/save)?@' "${action}"; then
+  echo "FAIL: swift-build-cache can save a cache" >&2
+  FAIL=$((FAIL + 1))
+else
+  echo "ok: swift-build-cache only restores"
+  PASS=$((PASS + 1))
+fi
+if [[ "$(grep -c "if: github.ref == 'refs/heads/main' && github.event_name != 'push'" "${save}")" != 2 ]]; then
+  echo "FAIL: save-swift-build-cache runs outside a clean run on main" >&2
+  FAIL=$((FAIL + 1))
+else
+  echo "ok: only a clean run on main saves a cache"
+  PASS=$((PASS + 1))
+fi
+if ! grep -qF "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')" "${action}"; then
+  echo "FAIL: swift-build-cache restores into a run that must build clean" >&2
+  FAIL=$((FAIL + 1))
+else
+  echo "ok: postsubmit, manual and release runs build clean"
+  PASS=$((PASS + 1))
+fi
+if grep -ln 'incremental:' "${ROOT}"/.github/workflows/*.yml | grep -v '/ci\.yml$'; then
+  echo "FAIL: a workflow other than ci.yml restores the debug build cache" >&2
+  FAIL=$((FAIL + 1))
+else
+  echo "ok: release and benchmark workflows do not restore a build"
+  PASS=$((PASS + 1))
+fi
 
 harness_summary "ci cache key"

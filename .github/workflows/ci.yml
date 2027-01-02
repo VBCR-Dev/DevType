@@ -107,12 +107,19 @@ jobs:
           fetch-depth: 0
 
       - name: Toolchain and build cache
+        id: toolchain
         uses: ./.github/actions/swift-build-cache
         with:
           runner: xcode-27
+          incremental: 'true'
 
       - name: Build (debug)
         run: swift build --build-tests
+
+      - name: Save debug build for pull requests
+        uses: ./.github/actions/save-swift-build-cache
+        with:
+          cache-id: ${{ steps.toolchain.outputs.cache-id }}
 
       - name: Test
         # ExpanderEngineTests is headless: no window server, no TCC grants.
@@ -140,12 +147,19 @@ jobs:
           fetch-depth: 0
 
       - name: Toolchain and build cache
+        id: toolchain
         uses: ./.github/actions/swift-build-cache
         with:
           runner: macos-15
+          incremental: 'true'
 
       - name: Build (debug)
         run: swift build --build-tests
+
+      - name: Save debug build for pull requests
+        uses: ./.github/actions/save-swift-build-cache
+        with:
+          cache-id: ${{ steps.toolchain.outputs.cache-id }}
 
       - name: Compile colour catalogs SwiftPM left raw
         # Xcode 16.4's SwiftPM copies Colors.xcassets uncompiled. Xcode 27 compiles it, and the
@@ -168,7 +182,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     # No `needs: [test]`. Packaging is an independent compile on its own runner, so waiting for the
-    # test jobs put its roughly 5 minutes behind theirs on every run. A failing test still
+    # test jobs put its roughly 12 minutes behind theirs on every run. A failing test still
     # fails this workflow (and so blocks Release, which needs the whole of it); the cost is that an
     # unsigned bundle may be uploaded for a commit whose tests failed, which is a 14-day artifact
     # and not something the release job consumes.
@@ -249,10 +263,11 @@ jobs:
     timeout-minutes: 45
     # Blocking paired base-versus-head release gate: before merge when a pull request touches the
     # keystroke path or the benchmark harness (no label required), otherwise once per postsubmit
-    # batch against the last green batch. Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
-    # git worktree for the base commit and the head checkout on the same xcode-27 runner,
-    # eliminating cross-runner hardware drift while enforcing relative regression bounds,
-    # empirical noise floors, and absolute ceilings from hosted-macos-26-baseline.json.
+    # batch against the last green batch. Compiles DevTypeBenchmarkTests in pure release mode
+    # without -DDEBUG on both a temporary git worktree for the base commit and the head checkout
+    # on the same xcode-27 runner, eliminating cross-runner hardware drift while enforcing
+    # relative regression bounds, empirical noise floors, and absolute ceilings from
+    # hosted-macos-26-baseline.json.
     # Failing suites are retried once in pairs (base + head) to filter transient runner jitter.
     if: >-
       !cancelled() &&
@@ -335,37 +350,34 @@ jobs:
   benchmark-pr-extended-gate:
     name: Release benchmarks (PR extended gate)
     needs: [route, benchmark-pr-extended]
-    if: always() && github.event_name == 'pull_request'
+    # Skipped, which branch protection counts as passing, only when the router said 'false'.
+    # Never always(): that also runs in a cancelled run, and the next push then waits for this
+    # job to get a runner. Late December 2026 pushes lost up to 4.4 hours that way.
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      needs.route.outputs.benchmark_extended != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Branch-protection aggregator check so skipped path-routed shards do not block
-    # unrelated pull requests while failures in routing or extended benchmarks fail closed.
+    # Branch-protection check for a shard that is usually skipped: routing and benchmark failures
+    # both fail it.
     steps:
       - name: Verify extended benchmark shard status
         env:
-          FILTER_RESULT: ${{ needs.route.result }}
-          SHOULD_RUN: ${{ needs.route.outputs.benchmark_extended }}
+          ROUTE_RESULT: ${{ needs.route.result }}
           ROUTED_SUITES: ${{ needs.route.outputs.suites }}
           EXTENDED_RESULT: ${{ needs.benchmark-pr-extended.result }}
         run: |
           set -euo pipefail
-          if [[ "${FILTER_RESULT}" != "success" ]]; then
-            echo "error: route finished with result '${FILTER_RESULT}'" >&2
+          if [[ "${ROUTE_RESULT}" != "success" ]]; then
+            echo "error: route finished with result '${ROUTE_RESULT}'" >&2
             exit 1
           fi
-          if [[ "${SHOULD_RUN}" == "true" ]]; then
-            if [[ "${EXTENDED_RESULT}" != "success" ]]; then
-              echo "error: benchmark-pr-extended failed or was cancelled (result=${EXTENDED_RESULT}, suites=${ROUTED_SUITES})" >&2
-              exit 1
-            fi
-            echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES})."
-          else
-            if [[ "${EXTENDED_RESULT}" != "skipped" && "${EXTENDED_RESULT}" != "success" ]]; then
-              echo "error: unexpected benchmark-pr-extended result '${EXTENDED_RESULT}' when should_run=false" >&2
-              exit 1
-            fi
-            echo "Skipped extended paired PR benchmark shard; the next postsubmit batch runs it."
+          if [[ "${EXTENDED_RESULT}" != "success" ]]; then
+            echo "error: benchmark-pr-extended finished with result '${EXTENDED_RESULT}' (suites=${ROUTED_SUITES})" >&2
+            exit 1
           fi
+          echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES})."
 
   benchmark:
     name: Release benchmarks (Xcode 27, full gate)
@@ -424,6 +436,7 @@ jobs:
         uses: ./.github/actions/swift-build-cache
         with:
           runner: xcode-27
+          incremental: 'true'
 
       - name: Build MarkdownEvalHarness
         run: swift build -c debug --product MarkdownEvalHarness
@@ -527,9 +540,10 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     # Blocking pure-release Markdown benchmark gate on pull requests that touch
-    # Markdown code, postsubmit batches, releases, and manual dispatch, decoupled from the non-Markdown metrics in
-    # benchmark-pr and benchmark. Enforces calibrated non-provisional baselines via
-    # --forbid-provisional with a bounded single retry (--max-retries 1) for runner jitter.
+    # Markdown code, postsubmit batches, releases, and manual dispatch, decoupled from the
+    # non-Markdown metrics in benchmark-pr and benchmark. Enforces calibrated non-provisional
+    # baselines via --forbid-provisional with a bounded single retry (--max-retries 1) for
+    # runner jitter.
     if: ${{ !cancelled() && needs.route.outputs.benchmark_markdown != 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

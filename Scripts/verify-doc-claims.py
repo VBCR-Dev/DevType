@@ -1076,9 +1076,10 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
 
         if job_name == "benchmark-pr-extended-gate":
             has_extended_gate_job = True
-            if "always()" not in if_cond:
+            # always() would also run in a cancelled run and hold the next push's run back.
+            if "!cancelled()" not in if_cond or "always()" in if_cond:
                 errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' must use always() so skipped shards do not block merges"
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must use !cancelled(), not always(), so it reports on failures without outliving a cancelled run"
                 )
             continue
 

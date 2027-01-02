@@ -1189,7 +1189,7 @@ class DocClaimsTests(unittest.TestCase):
             + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-macos-26-baseline.json --compare-base-ref base\n"
             + "  benchmark-pr-extended-gate:\n"
             + "    needs: [route, benchmark-pr-extended]\n"
-            + "    if: always() && github.event_name == 'pull_request'\n"
+            + "    if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
             + "    runs-on: ubuntu-latest\n"
             + "    steps:\n"
             + "      - run: echo ok\n",

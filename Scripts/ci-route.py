@@ -48,7 +48,8 @@ PROFILES = ("presubmit", "merge", "full", "perf")
 # A change to the pipeline itself runs every gate.
 EVERYTHING = (
     ".github/workflows/ci.yml",
-    ".github/actions/swift-build-cache/*",
+    ".github/actions/*swift-build-cache/*",
+    "Scripts/ci-source-mtimes.py",
     "Scripts/ci-route.py",
 )
 
