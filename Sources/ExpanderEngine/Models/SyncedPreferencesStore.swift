@@ -151,6 +151,7 @@ public final class SyncedPreferencesStore {
     private let persistenceQueue = DispatchQueue(label: "devtype.syncedprefs.persist", qos: .utility)
     private var adoptedDirectory: URL?
     private var lastAppliedSnapshot: SyncedPreferencesSnapshot?
+    private var isWriteBlockedByNewerSchema = false
     private var watcher: StoreWatching?
     private var listeners: [(token: UUID, handler: (SyncedPreferencesChange) -> Void)] = []
     private var preferencesObserver: NSObjectProtocol?
@@ -173,6 +174,7 @@ public final class SyncedPreferencesStore {
             )
             if let loaded = Self.loadFromDisk(fileURL: fileURL) {
                 lastAppliedSnapshot = loaded
+                isWriteBlockedByNewerSchema = loaded.schemaVersion > SyncedPreferencesSnapshot.currentSchemaVersion
             }
         }
         preferencesObserver = NotificationCenter.default.addObserver(
@@ -205,6 +207,14 @@ public final class SyncedPreferencesStore {
 
     public var activeFileURL: URL {
         resolvedFileURL()
+    }
+
+    /// True when the active `preferences.json` on disk was written by a newer schema version and
+    /// disk writes are blocked to avoid downgrading or stripping unknown fields.
+    public var isBlockedByNewerSchema: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isWriteBlockedByNewerSchema
     }
 
     @discardableResult
@@ -256,7 +266,11 @@ public final class SyncedPreferencesStore {
             lock.unlock()
             return
         }
+        let switchingDirectory = adoptedDirectory?.standardizedFileURL != localDirectory.standardizedFileURL
         adoptedDirectory = localDirectory
+        if switchingDirectory {
+            isWriteBlockedByNewerSchema = false
+        }
         lock.unlock()
         restartWatcherIfNeeded(for: localDirectory)
     }
@@ -622,10 +636,14 @@ public final class SyncedPreferencesStore {
     /// Writes `snapshot` to the active `preferences.json` via `NSFileCoordinator`.
     public func saveSnapshot(_ snapshot: SyncedPreferencesSnapshot) {
         let url = resolvedFileURL()
-        let written = DispatchSemaphore(value: 0)
         lock.lock()
+        if isWriteBlockedByNewerSchema {
+            lock.unlock()
+            return
+        }
         lastAppliedSnapshot = snapshot
         lock.unlock()
+        let written = DispatchSemaphore(value: 0)
         persistenceQueue.async {
             Self.saveToDisk(snapshot, fileURL: url)
             written.signal()
@@ -642,16 +660,33 @@ public final class SyncedPreferencesStore {
             lock.unlock()
             return
         }
+        let switchingDirectory = adoptedDirectory?.standardizedFileURL != directory.standardizedFileURL
         adoptedDirectory = directory
+        if switchingDirectory {
+            isWriteBlockedByNewerSchema = false
+        }
+        let blocked = isWriteBlockedByNewerSchema
         lock.unlock()
 
         let targetURL = directory.appendingPathComponent(LibraryPackage.preferencesFileName)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         if migrateExisting {
-            let snapshot = currentSnapshot()
-            saveSnapshot(snapshot)
+            if let existing = Self.loadFromDisk(fileURL: targetURL),
+               existing.schemaVersion > SyncedPreferencesSnapshot.currentSchemaVersion {
+                lock.lock()
+                isWriteBlockedByNewerSchema = true
+                lastAppliedSnapshot = existing
+                lock.unlock()
+            } else if !blocked {
+                let snapshot = currentSnapshot()
+                saveSnapshot(snapshot)
+            }
         } else if let loaded = Self.loadFromDisk(fileURL: targetURL) {
+            let isNewer = loaded.schemaVersion > SyncedPreferencesSnapshot.currentSchemaVersion
+            lock.lock()
+            isWriteBlockedByNewerSchema = isNewer
+            lock.unlock()
             applySnapshot(loaded, persistToDisk: false)
         }
 
@@ -665,7 +700,9 @@ public final class SyncedPreferencesStore {
               let loaded = Self.loadFromDisk(fileURL: url) else {
             return
         }
+        let isNewer = loaded.schemaVersion > SyncedPreferencesSnapshot.currentSchemaVersion
         lock.lock()
+        isWriteBlockedByNewerSchema = isNewer
         let previous = lastAppliedSnapshot
         lock.unlock()
         guard loaded != previous else { return }
@@ -677,10 +714,14 @@ public final class SyncedPreferencesStore {
         guard LibraryPackage.isPackageURL(url.deletingLastPathComponent()) || explicitFileURL != nil else {
             return
         }
-        let snapshot = currentSnapshot()
         lock.lock()
+        if isWriteBlockedByNewerSchema {
+            lock.unlock()
+            return
+        }
         let previous = lastAppliedSnapshot
         lock.unlock()
+        let snapshot = currentSnapshot()
         if let previous, Self.samePortableValues(previous, snapshot) {
             return
         }

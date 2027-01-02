@@ -1652,7 +1652,8 @@ extension SnippetStore {
         _cachedGroups = nil
         lock.unlock()
         // §0.3: a relocation is a fresh start; do not carry a previous file's
-        // read failure over to the new location.
+        // read failure or schema version over to the new location.
+        setLoadedSchemaVersion(nil)
         saveBlockLock.lock()
         _hardFailure = nil
         _saveBlocked = nil

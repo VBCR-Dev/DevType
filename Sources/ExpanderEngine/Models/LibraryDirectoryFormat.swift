@@ -54,6 +54,7 @@ public enum LibraryDirectoryFormat {
 
     struct ReadResult {
         var document: SnippetDocument?
+        var formatVersion: Int = LibraryDirectoryManifest.currentFormatVersion
         var fileDigests: [String: SnippetStore.FileDigest] = [:]
         var compositeDigest: SnippetStore.FileDigest = .absent
         var failures: [PerFileFailure] = []
@@ -226,6 +227,20 @@ public enum LibraryDirectoryFormat {
         return nil
     }
 
+    static func isSafeGroupFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty,
+              fileName.hasSuffix(".json"),
+              fileName != ".",
+              fileName != "..",
+              !fileName.hasPrefix("."),
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("..") else {
+            return false
+        }
+        return true
+    }
+
     /// Reads and validates the entire directory library (`manifest.json`, `secrets.json`, and all
     /// group files in `groups/`), reporting per-file errors without stopping at the first failure.
     ///
@@ -281,8 +296,17 @@ public enum LibraryDirectoryFormat {
                     out.hasPartialOrUnreadableFiles = true
                 } else {
                     let manifest = try decoder.decode(LibraryDirectoryManifest.self, from: raw)
-                    schemaVersion = manifest.schemaVersion
-                    orderedEntries = manifest.groups
+                    if manifest.formatVersion <= 0 {
+                        out.failures.append(PerFileFailure(
+                            relativePath: manifestFileName,
+                            reason: "Invalid manifest format version (\(manifest.formatVersion))."
+                        ))
+                        out.hasPartialOrUnreadableFiles = true
+                    } else {
+                        schemaVersion = manifest.schemaVersion
+                        out.formatVersion = manifest.formatVersion
+                        orderedEntries = manifest.groups
+                    }
                 }
             } catch {
                 out.fileDigests[manifestFileName] = .unreadable
@@ -322,10 +346,29 @@ public enum LibraryDirectoryFormat {
             }
         }
 
+        let canonicalGroupsDir = groupsDir.standardizedFileURL
         var decodedGroups: [SnippetGroup] = []
         for name in filesToRead {
             let relPath = "\(groupsDirectoryName)/\(name)"
+            guard Self.isSafeGroupFileName(name) else {
+                out.fileDigests[relPath] = .unreadable
+                out.failures.append(PerFileFailure(
+                    relativePath: relPath,
+                    reason: "Unsafe group file name in manifest."
+                ))
+                out.hasPartialOrUnreadableFiles = true
+                continue
+            }
             let fileURL = groupsDir.appendingPathComponent(name)
+            guard fileURL.deletingLastPathComponent().standardizedFileURL == canonicalGroupsDir else {
+                out.fileDigests[relPath] = .unreadable
+                out.failures.append(PerFileFailure(
+                    relativePath: relPath,
+                    reason: "Group file path escapes groups directory."
+                ))
+                out.hasPartialOrUnreadableFiles = true
+                continue
+            }
             guard fm.fileExists(atPath: fileURL.path) else {
                 out.fileDigests[relPath] = .absent
                 out.failures.append(PerFileFailure(relativePath: relPath, reason: "Group file is missing (possible partial sync)."))

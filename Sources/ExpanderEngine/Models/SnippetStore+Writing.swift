@@ -227,11 +227,24 @@ extension SnippetStore {
             return DiskWrite(outcome: .failed(error.localizedDescription), backupURL: nil)
         }
 
+        let needsSchemaUpgradeBackup = (loadedSchemaVersion() ?? SnippetDocument.currentSchemaVersion)
+            < SnippetDocument.currentSchemaVersion
+        let requirement: BackupRequirement
+        if let safetyKind {
+            requirement = .required(safetyKind)
+        } else if needsSchemaUpgradeBackup {
+            requirement = .required(.preMigration)
+        } else if force {
+            requirement = .required(.preOverwrite)
+        } else {
+            requirement = .rolling
+        }
+
         let replaced = coordinatedReplace(
             at: fileURL,
             with: data,
             expecting: force ? nil : lastKnownDigest(),
-            backup: force || safetyKind != nil ? .required(safetyKind ?? .preOverwrite) : .rolling
+            backup: requirement
         )
         let outcome: SaveOutcome
         var backupURL: URL?
@@ -253,6 +266,7 @@ extension SnippetStore {
         }
 
         setLastKnownDigest(.sha(Self.sha256(of: data)))
+        setLoadedSchemaVersion(SnippetDocument.currentSchemaVersion)
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
@@ -287,9 +301,18 @@ extension SnippetStore {
             return DiskWrite(outcome: .failed(error.localizedDescription), backupURL: nil)
         }
 
-        let requirement: BackupRequirement = force || safetyKind != nil
-            ? .required(safetyKind ?? .preOverwrite)
-            : .rolling
+        let needsSchemaUpgradeBackup = (loadedSchemaVersion() ?? SnippetDocument.currentSchemaVersion)
+            < SnippetDocument.currentSchemaVersion
+        let requirement: BackupRequirement
+        if let safetyKind {
+            requirement = .required(safetyKind)
+        } else if needsSchemaUpgradeBackup {
+            requirement = .required(.preMigration)
+        } else if force {
+            requirement = .required(.preOverwrite)
+        } else {
+            requirement = .rolling
+        }
 
         let expectedDigest = force ? nil : lastKnownDigest()
         let previousDigests = lastKnownFileDigests()
@@ -397,6 +420,7 @@ extension SnippetStore {
         if let newFileDigests {
             setLastKnownFileDigests(newFileDigests)
         }
+        setLoadedSchemaVersion(SnippetDocument.currentSchemaVersion)
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
@@ -699,11 +723,28 @@ extension SnippetStore {
         digestLock.unlock()
     }
 
+    func loadedSchemaVersion() -> Int? {
+        digestLock.lock()
+        defer { digestLock.unlock() }
+        return _loadedSchemaVersion
+    }
+
+    func setLoadedSchemaVersion(_ version: Int?) {
+        digestLock.lock()
+        _loadedSchemaVersion = version
+        digestLock.unlock()
+    }
+
     /// Every load from disk records its digest here, then decides the orphan-secret cleanup
     /// hold (`SnippetStore+SecretCleanupHold.swift`).
     func recordLoadedDigest(_ loaded: Loaded) {
         setLastKnownDigest(loaded.digest)
         setLastKnownFileDigests(loaded.fileDigests)
+        if loaded.decodeSucceeded {
+            setLoadedSchemaVersion(loaded.schemaVersion)
+        } else if !loaded.fileWasPresent {
+            setLoadedSchemaVersion(nil)
+        }
         updateCleanupHold(afterLoading: loaded)
     }
 

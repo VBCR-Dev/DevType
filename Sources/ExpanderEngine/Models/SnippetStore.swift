@@ -940,6 +940,10 @@ public final class SnippetStore {
     /// Per-file SHA-256 digests keyed by relative path for directory-backed libraries.
     /// Guarded by `digestLock`.
     var savedFileDigests: [String: FileDigest] = [:]
+    /// Schema version decoded from the active library on disk; used to require a `preMigration`
+    /// backup before a save upgrades a v1 or v2 library to `SnippetDocument.currentSchemaVersion`.
+    /// Guarded by `digestLock`.
+    var _loadedSchemaVersion: Int?
     /// The orphan-secret cleanup hold (`SnippetStore+SecretCleanupHold.swift`). Guarded by
     /// `digestLock`; changed only through `updateCleanupHold`.
     var cleanupHold = SecretCleanupHold()
