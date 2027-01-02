@@ -228,6 +228,29 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("docs/DEVELOPMENT.md" in e and "off by default" in e for e in errors), errors)
 
+    def test_retired_whisper_loopback_claims_are_rejected_while_local_ai_and_tts_pass(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "docs/USER_GUIDE.md").write_text(
+            "Local AI uses http://localhost:11434 and Local Neural TTS uses http://127.0.0.1:8880.\n"
+            "Local Whisper runs whisper.cpp inside DevType, with no separate server.\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo), [])
+
+        (self.repo / "docs/USER_GUIDE.md").write_text(
+            "Select a local whisper.cpp loopback server in Preferences -> Voice.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("docs/USER_GUIDE.md" in e and "whisper" in e.lower() for e in errors), errors)
+
+        (self.repo / "docs/ARCHITECTURE.md").write_text(
+            "Local Whisper sends audio to http://127.0.0.1:8080/inference and probes 127.0.0.1:8080.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("docs/ARCHITECTURE.md" in e and "8080" in e for e in errors), errors)
+
     def write_manifest(
         self,
         published_version: str,

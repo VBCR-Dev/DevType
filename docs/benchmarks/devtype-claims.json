@@ -304,6 +304,13 @@
       "flags": "i",
       "domain": "capabilities",
       "reason": "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package"
+    },
+    {
+      "id": "retired-whisper-loopback-server",
+      "pattern": "whisper\\.cpp\\s+loopback\\s+server|127\\.0\\.0\\.1:8080(?:/inference)?",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by VoiceEngineTypes.swift and VoiceSessionSnapshotFactory.swift: Local Whisper runs whisper.cpp in-process with no separate loopback server"
     }
   ],
   "benchmarks": {

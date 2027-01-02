@@ -441,7 +441,6 @@
 "prefs.voice.liveDelivery.previewInHUD" = "Show words in the bubble, insert at the end";
 "prefs.voice.liveDelivery.insertAtEnd" = "Show nothing, insert at the end";
 "prefs.voice.tracing" = "Record a diagnostic trace (includes dictated text)";
-"prefs.voice.whisper.server" = "Local Whisper server";
 "prefs.voice.whisper.getModel" = "Get model (148 MB)";
 "prefs.voice.whisper.downloading" = "Downloading…";
 "prefs.voice.whisper.modelFailed" = "Could not download the model";
@@ -449,7 +448,6 @@
 "prefs.voice.whisper.stop" = "Stop";
 "prefs.voice.whisper.starting" = "Starting…";
 "prefs.voice.whisper.external" = "Running (started outside DevType)";
-"prefs.voice.whisper.failed" = "Could not start the Whisper server";
 "prefs.voice.whisper.model" = "Whisper Model";
 "prefs.voice.whisper.download" = "Download";
 "prefs.voice.whisper.redownload" = "Re-download";

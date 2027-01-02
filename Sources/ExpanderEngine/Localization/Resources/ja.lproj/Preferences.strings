@@ -436,7 +436,6 @@
 "prefs.voice.liveDelivery.previewInHUD" = "バブルにのみ表示し、最後にまとめて挿入";
 "prefs.voice.liveDelivery.insertAtEnd" = "表示せず、最後にまとめて挿入";
 "prefs.voice.tracing" = "診断ログを記録 (入力されたテキストを含む)";
-"prefs.voice.whisper.server" = "ローカル Whisper サーバー";
 "prefs.voice.whisper.getModel" = "モデルを取得 (148 MB)";
 "prefs.voice.whisper.downloading" = "ダウンロード中…";
 "prefs.voice.whisper.modelFailed" = "モデルをダウンロードできませんでした";
@@ -444,7 +443,6 @@
 "prefs.voice.whisper.stop" = "停止";
 "prefs.voice.whisper.starting" = "起動中…";
 "prefs.voice.whisper.external" = "実行中 (DevType 外で起動)";
-"prefs.voice.whisper.failed" = "Whisper サーバーを起動できませんでした";
 "prefs.voice.whisper.model" = "Whisper モデル";
 "prefs.voice.whisper.download" = "ダウンロード";
 "prefs.voice.whisper.redownload" = "再ダウンロード";

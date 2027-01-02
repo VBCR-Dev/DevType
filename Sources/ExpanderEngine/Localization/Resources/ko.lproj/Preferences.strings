@@ -436,7 +436,6 @@
 "prefs.voice.liveDelivery.previewInHUD" = "버블에만 표시하고 끝나면 한 번에 입력";
 "prefs.voice.liveDelivery.insertAtEnd" = "표시하지 않고 끝나면 한 번에 입력";
 "prefs.voice.tracing" = "진단 기록 남기기 (받아쓴 텍스트 포함)";
-"prefs.voice.whisper.server" = "로컬 Whisper 서버";
 "prefs.voice.whisper.getModel" = "모델 받기 (148 MB)";
 "prefs.voice.whisper.downloading" = "다운로드 중…";
 "prefs.voice.whisper.modelFailed" = "모델을 다운로드할 수 없습니다";
@@ -444,7 +443,6 @@
 "prefs.voice.whisper.stop" = "중지";
 "prefs.voice.whisper.starting" = "시작 중…";
 "prefs.voice.whisper.external" = "실행 중 (DevType 외부에서 시작됨)";
-"prefs.voice.whisper.failed" = "Whisper 서버를 시작할 수 없습니다";
 "prefs.voice.whisper.model" = "Whisper 모델";
 "prefs.voice.whisper.download" = "다운로드";
 "prefs.voice.whisper.redownload" = "다시 다운로드";
